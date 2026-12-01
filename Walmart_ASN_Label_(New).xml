@@ -201,17 +201,38 @@
 			<barcode style="height: 45px; width: 175px;" codetype="code128" showtext="false" value="912471916380099"/>
 		</td>
 		<td>
+          
 			Mark For Address/
 			<br/>
 			MARQUER L'ADDRESS:
 			<br/>
-			MCKESSON DC #540 - EDMONTON
+          <#if record.entity.id = '9356'>
+			Walmart - DC #7103 Cornwall (OMNI)
 			<br/>
-			10931 - 177 Street
+			2401 SCM Way
 			<br/> 
-			EDMONTON
+			Cornwall
 			<br/> 
-			AB T5S 1P6
+			ON K6H 5R5
+            
+            <#elseif record.entity.id = '9356'>
+			Walmart - DC #7101 (OMNI) Calgary
+			<br/>
+			3400 - 39Th Avenue Northeast
+			<br/> 
+			Calgary
+			<br/> 
+			AB T1Y 7J4
+              
+            <#elseif record.entity.id = '12723'>
+			Walmart - #3654 Mississauga
+			<br/>
+			2160 Burnhamthorpe Rd West
+			<br/> 
+			Mississauga
+			<br/> 
+			ON L5N 1J5
+           </#if>
 		</td>
 	</tr>
 
