@@ -2,8 +2,50 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runtime', 'N/crypto'],
-  function (ui, file, log, search, record, runtime, crypto) {
+define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runtime', 'N/crypto', 'N/url', 'N/encode'], function (ui, file, log, search, record, runtime, crypto, url, encode) {
+  // Internal NetSuite sessions bypass portal login; external requests require the shared token.
+  function portalSession(context, cronAuthorized) {
+    var request = context.request;
+    var params = request.parameters || {};
+    var userId = String(runtime.getCurrentUser().id == null ? '' : runtime.getCurrentUser().id).trim();
+    var externalUrl = /\.extforms\.netsuite\.com(?:[/:?]|$)/i.test(String(request.url || '')) || !!params['ns-at'];
+    var internal = !externalUrl && ['', '0', '-4', 'null', 'undefined'].indexOf(userId) === -1;
+    if (internal) return {internal:true, employeeId:userId, ts:'', sig:''};
+    if (cronAuthorized) return {internal:false, cron:true, employeeId:'', ts:'', sig:''};
+    var post = request.method === 'POST';
+    var employeeId = String(post ? (params.custpage_sig_empid || params.custpage_empid || params.empid || '') : (params.empid || ''));
+    var ts = String(post ? (params.custpage_sig_ts || params.custpage_ts || params.ts || '') : (params.ts || ''));
+    var sig = String(post ? (params.custpage_sig_hmac || params.custpage_sig || params.sig || '') : (params.sig || ''));
+    var age = Math.abs(Date.now() - parseInt(ts, 10));
+    var valid = !!(employeeId && ts && sig) && age <= 30 * 60 * 1000;
+    if (valid) {
+      try {
+        var secret = runtime.getCurrentScript().getParameter({name:'custscript_portal_secret'}) || 'change-me';
+        var hash = crypto.createHash({algorithm:crypto.HashAlg.SHA256});
+        hash.update({input:employeeId + '|' + ts + '|' + secret});
+        valid = hash.digest({outputEncoding:encode.Encoding.HEX}) === sig;
+      } catch (error) { valid = false; }
+    }
+    if (!valid) {
+      var loginUrl = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo';
+      context.response.write('<html><body><script>window.location.replace(' + JSON.stringify(loginUrl) + ');</script><p>Login required. <a href="' + loginUrl + '">Open portal login</a></p></body></html>');
+      return null;
+    }
+    return {internal:false, employeeId:employeeId, ts:ts, sig:sig};
+  }
+
+  function portalReturnUrl(session, externalUrl, extra) {
+    var params = Object.assign({}, extra || {});
+    if (session.internal) {
+      var script = runtime.getCurrentScript();
+      return url.resolveScript({scriptId:script.id, deploymentId:script.deploymentId, returnExternalUrl:false, params:params});
+    }
+    params.empid = session.employeeId;
+    params.ts = session.ts;
+    params.sig = session.sig;
+    return externalUrl + Object.keys(params).map(function(key) {return '&' + encodeURIComponent(key) + '=' + encodeURIComponent(params[key]);}).join('');
+  }
+
     function onRequest(context) {
 
       var portalUrl = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo';
@@ -15,7 +57,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
       function signCron(ts) {
         var h = crypto.createHash({ algorithm: crypto.HashAlg.SHA256 });
         h.update({ input: 'CRON|' + ts + '|rR9Z7KpXw2N6C8mE4HqFJYvT5bS0aUeD1LQG3oM' });
-        return h.digest({ outputEncoding: crypto.Encoding.HEX });
+        return h.digest({ outputEncoding: encode.Encoding.HEX });
       }
 
       function verifyCron(ts, sig) {
@@ -27,13 +69,18 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
       function sign(empid, ts) {
         var h = crypto.createHash({ algorithm: crypto.HashAlg.SHA256 });
         h.update({ input: empid + '|' + ts + '|' + SECRET });
-        return h.digest({ outputEncoding: crypto.Encoding.HEX });
+        return h.digest({ outputEncoding: encode.Encoding.HEX });
       }
       function verify(empid, ts, sig) {
         if (!empid || !ts || !sig) return false;
         if (Math.abs(Date.now() - parseInt(ts, 10)) > TOKEN_TTL_MS) return false;
         try { return sign(empid, ts) === sig; } catch (e) { log.error('verify token', e); return false; }
       }
+
+      var requestParams = context.request.parameters || {};
+      var cronAuthorized = context.request.method === 'GET' && String(requestParams.mode || '').toLowerCase() === 'cron' && verifyCron(requestParams.cronts, requestParams.cronsig);
+      var session = portalSession(context, cronAuthorized);
+      if (!session) return;
 
       if (context.request.method === 'GET') {
 
@@ -49,14 +96,14 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
         var form = ui.createForm({ title: formName });
 
         // --- Signed params (preferred)
-        var empid = q.empid || '';
-        var ts = q.ts || '';
-        var sig = q.sig || '';
+        var empid = session.employeeId;
+        var ts = session.ts;
+        var sig = session.sig;
 
         // --- Legacy fallback
-        var selectedEmp = q.custpage_id || '';
+        var selectedEmp = session.employeeId;
 
-        if (empid && ts && sig && verify(empid, ts, sig)) {
+        if (!session.internal && empid && ts && sig && verify(empid, ts, sig)) {
           selectedEmp = empid;
         }
         if (!selectedEmp && !isCron) {
@@ -68,6 +115,10 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
           `);
           return;
         }
+
+        var portalTypeField = form.addField({id:'custpage_portal_type', type:ui.FieldType.TEXT, label:'Tool Type'});
+        portalTypeField.defaultValue = typeParam;
+        portalTypeField.updateDisplayType({displayType:ui.FieldDisplayType.HIDDEN});
 
         var empField = form.addField({ id: 'custpage_empid', type: ui.FieldType.SELECT, label: 'Current Employee', source: 'employee' });
         empField.defaultValue = selectedEmp;
@@ -1741,12 +1792,12 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
         var fileId = params.custpage_file_id;
 
         var p = context.request.parameters || {};
-        var postedEmp = p.custpage_empid || '';
+        var postedEmp = session.employeeId;
         var postedTs = p.custpage_ts || '';
         var postedSig = p.custpage_sig || '';
 
-        var authorized = false;
-        if (postedEmp && postedTs && postedSig) {
+        var authorized = session.internal;
+        if (!session.internal && postedEmp && postedTs && postedSig) {
           authorized = verify(postedEmp, postedTs, postedSig);
         }
 
@@ -1831,7 +1882,7 @@ define(['N/ui/serverWidget', 'N/file', 'N/log', 'N/search', 'N/record', 'N/runti
         context.response.write(`
           <html>
           <head>
-          <meta http-equiv="refresh" content="5;URL=https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2108&deploy=1&compid=4975346&ns-at=AAEJ7tMQmJxVsovhMpsEMUF39xnBuyMwWM4G2T7SnvA62twq8hg&empid=${encodeURIComponent(postedEmp)}&ts=${encodeURIComponent(postedTs)}&sig=${encodeURIComponent(postedSig)}" />
+          <meta http-equiv="refresh" content="5;URL=${portalReturnUrl(session, 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2108&deploy=1&compid=4975346&ns-at=AAEJ7tMQmJxVsovhMpsEMUF39xnBuyMwWM4G2T7SnvA62twq8hg', {type:params.custpage_portal_type || params.type || '3'}).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" />
           <style>
             body {
               font-family: 'DM Sans', Arial, sans-serif;
