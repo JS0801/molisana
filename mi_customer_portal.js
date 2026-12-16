@@ -57,7 +57,11 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                 printTemplateId: s.getParameter({ name: 'custscript_order_print_template' }) || 'CUSTTMPL_111_4975346_151',
                 defaultLimit: Number(s.getParameter({ name: 'custscript_item_quantity_default_limit' }) || 0),
                 defaultOrderType: s.getParameter({ name: 'custscript_default_order_type' }) || 'Regular',
-                itemLocationId: s.getParameter({ name: 'custscript_order_item_location' }) || '315'
+                itemLocationId: s.getParameter({ name: 'custscript_order_item_location' }) || '315',
+               // Item Availability button
+                itemDetailsUrl: s.getParameter({ name: 'custscript_item_details_url' }) || '',
+                itemDetailsScriptId: 'customscript_item_details',
+                itemDetailsDeployId: 'customdeploy_mi_item_details'
             };
         }
 
@@ -2076,6 +2080,7 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                 var htmlContent = fileObj.getContents();
                 var safeJson = JSON.stringify(boot).replace(/<\/script>/gi, '<\\/script>');
                 var htmlOut = htmlContent.replace('{{BOOT_DATA}}', safeJson);
+               htmlOut = injectItemAvailabilityButton(htmlOut, getItemAvailabilityUrl());   // Item Availability button
 
                 res.write(htmlOut);
             } catch (e) {
@@ -2628,6 +2633,60 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                 .replace(/>/g, '&gt;')
                 .replace(/"/g, '&quot;')
                 .replace(/'/g, '&#39;');
+        }
+              /* =========================================================================
+         * ITEM AVAILABILITY BUTTON
+         * ========================================================================= */
+        // Paste the External URL from the customdeploy_mi_item_details deployment record here
+        // (or set script parameter custscript_item_details_url). Leave '' to auto-resolve.
+        var ITEM_DETAILS_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=3601&deploy=1&compid=4975346&ns-at=AAEJ7tMQMiGQR1Vm2O4QcoEMP3VAP4X5tgqtEmRWVShLaBBIIG8';
+
+        function getItemAvailabilityUrl() {
+            var conf = cfg();
+            if (conf.itemDetailsUrl) return conf.itemDetailsUrl;
+            if (ITEM_DETAILS_URL) return ITEM_DETAILS_URL;
+            try {
+                return url.resolveScript({
+                    scriptId: conf.itemDetailsScriptId,
+                    deploymentId: conf.itemDetailsDeployId,
+                    returnExternalUrl: true
+                });
+            } catch (e) {
+                log.error('Could not resolve Item Availability Suitelet URL', e);
+                return '';
+            }
+        }
+
+        // Puts a green "Item Availability" button in the header, just before "Log out".
+        // Shown only while logged in; passes the session token to the target Suitelet.
+        function injectItemAvailabilityButton(html, targetUrl) {
+            if (!targetUrl) return html;
+
+            var block =
+                '<style>' +
+                '#mi-item-avail-btn{display:none;align-items:center;margin-right:12px;padding:8px 16px;' +
+                'border-radius:8px;border:none;background:' + C.NAVY + ';color:#fff !important;' +
+                'font:600 14px/1.2 -apple-system,Segoe UI,Roboto,sans-serif;text-decoration:none !important;' +
+                'white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.18);cursor:pointer;vertical-align:middle;}' +
+                '#mi-item-avail-btn:hover{background:' + C.NAVY2 + ';}' +
+                '</style>' +
+                '<script>(function(){' +
+                'var base=' + JSON.stringify(targetUrl).replace(/<\//g, '<\\/') + ';' +
+                'var btn=document.createElement("a");btn.id="mi-item-avail-btn";btn.href=base;btn.textContent="Item Availability";' +
+                'function tok(){var m=document.cookie.match(/(?:^|;\\s*)portal_token=([^;]+)/);return m?m[1]:"";}' +
+                'btn.addEventListener("click",function(e){e.preventDefault();var t=tok();' +
+                'window.location.href=base+(t?(base.indexOf("?")>=0?"&":"?")+"token="+encodeURIComponent(t):"");});' +
+                'function findLogout(){var els=document.querySelectorAll("button,a,[role=button]");' +
+                'for(var i=0;i<els.length;i++){if(els[i]!==btn&&/^\\s*log\\s*out\\s*$/i.test(els[i].textContent||""))return els[i];}return null;}' +
+                'function sync(){var lo=findLogout();' +
+                'if(lo&&lo.parentElement){if(btn.nextSibling!==lo)lo.parentElement.insertBefore(btn,lo);' +
+                'btn.style.display=tok()?"inline-flex":"none";}' +
+                'else{btn.style.display="none";}}' +
+                'sync();setInterval(sync,500);' +
+                '})();</script>';
+
+            var idx = html.toLowerCase().lastIndexOf('</body>');
+            return idx >= 0 ? html.slice(0, idx) + block + html.slice(idx) : html + block;
         }
 
         // function doGetOpportunities(req, res) {
