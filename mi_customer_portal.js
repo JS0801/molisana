@@ -1143,6 +1143,43 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                 }
             }
 
+            // Customer-specific item prices take priority over all price-level prices.
+            // Look up the current result set in one search, rather than one search per item.
+            if (customerId && items.length > 0) {
+                try {
+                    var customerItemPrices = {};
+                    var customerItemIds = items.map(function (it) { return it.id; });
+                    search.create({
+                        type: search.Type.CUSTOMER,
+                        filters: [
+                            ['internalid', 'anyof', customerId], 'AND',
+                            ['pricingitem', 'anyof', customerItemIds], 'AND',
+                            ['itempricingunitprice', 'greaterthan', '0.00']
+                        ],
+                        columns: ['pricingitem', 'itempricingunitprice']
+                    }).run().each(function (result) {
+                        var itemId = result.getValue({ name: 'pricingitem' });
+                        var unitPrice = Number(result.getValue({ name: 'itempricingunitprice' }));
+                        if (itemId && unitPrice > 0) {
+                            customerItemPrices[String(itemId)] = unitPrice;
+                        }
+                        return true;
+                    });
+
+                    items.forEach(function (it) {
+                        var customerPrice = customerItemPrices[String(it.id)];
+                        if (customerPrice !== undefined) {
+                            it.price = customerPrice;
+                            it.regularPrice = customerPrice;
+                            it.promoPrice = null;
+                            it.isFeaturePrice = false;
+                        }
+                    });
+                } catch (e) {
+                    log.error('Error fetching customer-specific item prices', e);
+                }
+            }
+
             var fileUrls = getFileUrls(fileIds);
             items.forEach(function (it) {
                 it.imgUrl = (it.imgId && fileUrls[it.imgId]) ? fileUrls[it.imgId] : '';
