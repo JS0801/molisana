@@ -1143,24 +1143,38 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                 }
             }
 
-            // Customer-specific item prices take priority over all price-level prices.
-            // Look up the current result set in one search, rather than one search per item.
+            // Customer item pricing takes priority over the existing price-level logic.
             if (customerId && items.length > 0) {
+                var customerPricingRows = [];
+                var customerPricingApplied = [];
                 try {
                     var customerItemPrices = {};
-                    var customerItemIds = items.map(function (it) { return it.id; });
-                    search.create({
+                    var customerItemIds = items.map(function (it) { return String(it.id); });
+                    // Use the same customer search fields as the verified pricing search.
+                    var itemPricingSearch = search.create({
                         type: search.Type.CUSTOMER,
                         filters: [
                             ['internalid', 'anyof', customerId], 'AND',
                             ['pricingitem', 'anyof', customerItemIds], 'AND',
                             ['itempricingunitprice', 'greaterthan', '0.00']
                         ],
-                        columns: ['pricingitem', 'itempricingunitprice']
-                    }).run().each(function (result) {
+                        columns: [
+                            search.createColumn({ name: 'custrecordmi_item', join: 'CUSTRECORD_ITEM_CUSTOMER' }),
+                            search.createColumn({ name: 'itempricinglevel' }),
+                            search.createColumn({ name: 'itempricingunitprice' }),
+                            search.createColumn({ name: 'pricingitem' })
+                        ]
+                    });
+                    itemPricingSearch.run().each(function (result) {
                         var itemId = result.getValue({ name: 'pricingitem' });
-                        var unitPrice = Number(result.getValue({ name: 'itempricingunitprice' }));
-                        if (itemId && unitPrice > 0) {
+                        var priceValue = result.getValue({ name: 'itempricingunitprice' });
+                        var unitPrice = Number(priceValue);
+                        customerPricingRows.push({
+                            itemId: itemId,
+                            priceLevel: result.getText({ name: 'itempricinglevel' }),
+                            unitPrice: priceValue
+                        });
+                        if (itemId && unitPrice > 0 && customerItemIds.indexOf(String(itemId)) !== -1) {
                             customerItemPrices[String(itemId)] = unitPrice;
                         }
                         return true;
@@ -1169,14 +1183,27 @@ define(['N/ui/serverWidget', 'N/search', 'N/record', 'N/email', 'N/runtime',
                     items.forEach(function (it) {
                         var customerPrice = customerItemPrices[String(it.id)];
                         if (customerPrice !== undefined) {
+                            customerPricingApplied.push({ itemId: it.id, previousPrice: it.price, customerPrice: customerPrice });
                             it.price = customerPrice;
                             it.regularPrice = customerPrice;
                             it.promoPrice = null;
                             it.isFeaturePrice = false;
                         }
                     });
+                    log.audit('Customer item pricing', {
+                        customerId: customerId,
+                        searchTerm: q,
+                        itemIds: customerItemIds,
+                        rows: customerPricingRows,
+                        applied: customerPricingApplied
+                    });
                 } catch (e) {
-                    log.error('Error fetching customer-specific item prices', e);
+                    log.error('Error fetching customer-specific item prices', {
+                        customerId: customerId,
+                        searchTerm: q,
+                        itemIds: items.map(function (it) { return it.id; }),
+                        error: e.message || String(e)
+                    });
                 }
             }
 
