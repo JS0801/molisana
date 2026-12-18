@@ -4,7 +4,7 @@
  */
 define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
 (search, record, runtime, url, file, log, format, crypto, encode) => {
-    const TITLE = 'Inbound Shipment Receipt Validation | View 2';
+    const TITLE = 'Inbound Shipment Receipt Validation (Regular)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
     const CONTAINER_TYPE_FIELD = 'custrecord_mi_container_type';
@@ -93,7 +93,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 
     function hasView2Access(context, employeeId) {
         if (!/^[1-9]\d*$/.test(employeeId)) {
-            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation | View 2.', false);
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation (Regular).', false);
             return false;
         }
         let employee;
@@ -107,7 +107,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const access = employee.custentity_external_portal_access;
         const ids = Array.isArray(access) ? access.map(v => text(v && v.value !== undefined ? v.value : v)) : text(access).split(',').map(v => v.trim());
         if (yes(employee.isinactive) || !ids.includes(VIEW2_ACCESS_ID)) {
-            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation | View 2.', false);
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation (Regular).', false);
             return false;
         }
         return true;
@@ -131,7 +131,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const externalUrl = text(script.getParameter({name:'custscript_ibs_view2_external_url'}));
         if (!/^https:\/\/4975346\.extforms\.netsuite\.com\/app\/site\/hosting\/scriptlet\.nl\?/.test(externalUrl) ||
             !externalUrl.includes('ns-at=') || /[?&]script=(3495|2110)(?:&|$)/.test(externalUrl)) {
-            throw Error('The View 2 portal URL is not configured.');
+            throw Error('The Regular portal URL is not configured.');
         }
         return externalUrl + '&empid=' + encodeURIComponent(session.userId) + '&ts=' + encodeURIComponent(session.ts) + '&sig=' + encodeURIComponent(session.sig);
     }
@@ -703,7 +703,7 @@ const identity = row => JSON.stringify([
             Object.keys(payload).some(key => !headerKeys.includes(key)) ||
             payload.lines.some(line => !line || typeof line !== 'object' ||
                 Object.keys(line).some(key => !lineKeys.includes(key)) || (line.locationId === undefined && line.itemMemo === undefined))) {
-            throw Error('View 2 can only update Assigned Lumper, Assigned Drayage, Emptied, Receiving Location, and Item Memo.');
+            throw Error('Regular users can only update Assigned Lumper, Assigned Drayage, Emptied, Receiving Location, and Item Memo.');
         }
     }
 
