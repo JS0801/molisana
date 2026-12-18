@@ -18,8 +18,8 @@ define(['N/runtime', 'N/search', 'N/url', 'N/log'], (runtime, search, url, log) 
         {access:'6', scriptId:2520, title:'Planned PO Approval (Basic)', description:'Review and approve planned purchase orders.', icon:'po', color:'po'},
         {access:'7', scriptId:2644, title:'Item Availability Tool', description:'Check available-to-promise, on-order, and committed status by item.', icon:'inventory', color:'inv'},
         {access:'8', scriptId:3597, title:'Vendor Bill Approval', description:'Review, approve or reject pending vendor bills.', icon:'bill', color:'bill'},
-        {access:'9', scriptId:3495, title:'Inbound Shipment Receipt Validation', description:'Review shipments and validate inventory details.', icon:'bill', color:'inv'},
-        {access:'11', scriptId:4132, title:'Inbound Shipment Receipt Validation | View 2', description:'Review inbound shipments and update assigned fields.', icon:'bill', color:'inv'},
+        {access:'9', scriptId:3495, title:'Inbound Shipment Receipt Validation (Admin)', description:'Review shipments and validate inventory details.', icon:'bill', color:'inv'},
+        {access:'11', scriptId:4132, title:'Inbound Shipment Receipt Validation (Regular)', description:'Review inbound shipments and update assigned fields.', icon:'bill', color:'inv'},
         {access:'10', scriptId:3921, title:'AR Dashboard', description:'View invoice details, outstanding balances, and accounts receivable information.', icon:'bill', color:'bill'}
 
     ];
