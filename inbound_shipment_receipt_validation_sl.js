@@ -11,6 +11,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
         {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
     ];
+    const SEAL_FIELD = 'custrecord158';
     const QC_FIELD = 'custrecord_mi_qc_status';
     const SHIPMENT_STATUSES = [
         {id:'inTransit',name:'In Transit'},
@@ -22,7 +23,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     const PARAM = 'custscript_ibs_validation_search';
     let lineMaps = new WeakMap();
     const EPSILON = 0.00000001;
-    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', 'custrecord158', 'custrecord_seal_number_custom',
+    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', SEAL_FIELD,
         'expectedshippingdate', 'custrecord_port_eta', 'vesselnumber', 'memo', 'custrecord_mi_container_type', 'custrecord_conatiner_images', 'custrecord_transit_status', 'custrecord_mi_assigned_lumper', 'custrecord_mi_drayage'];
     const text = value => value == null ? '' : String(value);
     const join = column => text(column.join).toLowerCase();
@@ -137,6 +138,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (text(saved.searchType).toLowerCase() !== 'inboundshipment') throw Error('The configured search must be an Inbound Shipment search.');
         if (saved.columns.some(c => c.summary)) throw Error('Use a detail saved search without summary/group columns.');
         const columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid', 'id'].includes(c.name)));
+        // Replace the legacy seal field in its existing column position.
+        const legacySealIndex = columns.findIndex(c => !join(c) && c.name === 'custrecord_seal_number_custom');
+        const actualSealIndex = columns.findIndex(c => !join(c) && c.name === SEAL_FIELD);
+        if (legacySealIndex >= 0 && actualSealIndex >= 0) columns.splice(legacySealIndex, 1);
+        else if (legacySealIndex >= 0) columns[legacySealIndex] = search.createColumn({name:SEAL_FIELD,label:'Seal Number'});
+        else if (actualSealIndex < 0) {
+            const containerIndex = columns.findIndex(c => !join(c) && c.name === 'custrecord157');
+            columns.splice(containerIndex < 0 ? columns.length : containerIndex + 1, 0,
+                search.createColumn({name:SEAL_FIELD,label:'Seal Number'}));
+        }
         if (!columns.some(c => !join(c) && c.name === TRANSIT_FIELD)) columns.push(search.createColumn({name:TRANSIT_FIELD,label:'Transit Status'}));
         HEADER_EDITS.forEach(config => {
             if (!columns.some(c => !join(c) && c.name === config.field)) columns.push(search.createColumn({name:config.field,label:config.label}));
@@ -158,14 +169,14 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const extra = shipmentStatus ? [search.createFilter({
             name:'status', operator:search.Operator.ANYOF, values:shipmentStatus
         })] : [];
-        [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', 'custrecord_seal_number_custom']].forEach(([key, field]) => {
+        [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', SEAL_FIELD]].forEach(([key, field]) => {
             if (text(filters[key]).trim()) extra.push(search.createFilter({name: 'formulatext', formula: '{' + field + '}', operator: search.Operator.CONTAINS, values: text(filters[key]).trim()}));
         });
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
         // Override the status criterion for this list request only.
         saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
         const visible = columns.filter(c => c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
-        const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: c.label || c.name,
+        const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: !join(c) && c.name === SEAL_FIELD ? 'Seal Number' : c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
         const groups = new Map();
         const inventoryStates = new Map();
@@ -764,7 +775,7 @@ const identity = row => JSON.stringify([
         const qcOptions = [{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},{id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}];
         const openIssueOptions = [{id:'1',name:'Pricing'},{id:'2',name:'Quantity'},{id:'3',name:'Freight'},{id:'4',name:'New Item'}];
         const selected = {ibs:'',container:'',seal:'',eta:'',vessel:''};
-        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord_seal_number_custom',eta:'expectedshippingdate',vessel:'vesselnumber'};
+        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord158',eta:'expectedshippingdate',vessel:'vesselnumber'};
         let data = {columns: [], shipments: []}, expanded = new Set(), edits = {}, active = null, busy = false;
         const key = (shipmentId, lineId) => shipmentId + ':' + lineId;
         const message = (value, error) => { $('message').textContent = value; $('message').className = error ? 'error' : 'success'; };
