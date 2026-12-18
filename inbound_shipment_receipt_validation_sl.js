@@ -1140,7 +1140,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                     const labels = value('custrecord_mi_label_instructions') || line.purchaseMemo;
                     const location = value('receivinglocation') || line.detail.location;
                     return '<tr><td><strong>' + fmt(value('item')) + '</strong><div class="rc-sub">' + escape(value('description')) +
-                        '</div>' + note('Label',labels) + note('Memo',value('custrecord_mi_ibs_item_memo')) +
+                        '</div>' + note('Instructions',labels) + note('Memo',value('custrecord_mi_ibs_item_memo')) +
                         '</td><td><strong>' + fmt(value('purchaseorder')) + '</strong><div class="rc-sub">' + fmt(location) +
                         '</div>' + note('QC',qc ? qc.name : value('custrecord_mi_qc_status')) + note('Issue',value('custrecord_mi_open_issue')) +
                         '</td><td>' + fmt(value('quantityexpected')) + '</td><td>' + fmt(pallets && plainCell(line.cells[pallets.key])) +
