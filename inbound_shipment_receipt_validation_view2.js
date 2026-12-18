@@ -14,6 +14,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         qcStatus:[{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},
             {id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}]
     };
+    const SHIPMENT_FIELDS = [
+        {field:'custrecord_mi_ibs_port_dest',key:'portDestination',original:'portDestinationOriginal',label:'Port Destination',options:[
+            {id:'1',name:'Montreal'},{id:'2',name:'Halifax'},{id:'3',name:'NY'},{id:'4',name:'Philadelphia'},
+            {id:'5',name:"St John's"},{id:'6',name:'Syracuse'}
+        ]},
+        {field:'custrecord_mi_ibs_customs_cleared',key:'customsCleared',original:'customsClearedOriginal',label:'Customs Cleared',text:true,maxLength:300,highlightBlank:true},
+        {field:'custrecord_mi_ibs_pickup_number',key:'pickupNumber',original:'pickupNumberOriginal',label:'Pickup Number',text:true,maxLength:300,highlightBlank:true},
+        {field:'custrecord_mi_ibs_ocean_date',key:'oceanDate',original:'oceanDateOriginal',label:'Ocean',date:true},
+        {field:'custrecord_mi_ibs_yard_date',key:'yardDate',original:'yardDateOriginal',label:'Yard',date:true}
+    ];
     const HEADER_EDITS = [
         {field:TRANSIT_FIELD, key:'transitStatus', original:'transitOriginal', label:'Transit Status', ids:['','1','2','3','4']},
         {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
@@ -33,7 +43,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     const SEARCH_ID = '4391';
     let lineMaps = new WeakMap();
     const EPSILON = 0.00000001;
-    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', SEAL_FIELD,
+    const HEADER_FIELDS = [...SHIPMENT_FIELDS.filter(config => config.date).map(config => config.field), 'internalid', 'shipmentnumber', 'custrecord157', SEAL_FIELD,
         'expectedshippingdate', 'custrecord_port_eta', 'vesselnumber', 'memo', 'custrecord_mi_container_type', 'custrecord_conatiner_images', 'custrecord_transit_status', 'custrecord_mi_assigned_lumper', 'custrecord_mi_drayage'];
     const text = value => value == null ? '' : String(value);
     const join = column => text(column.join).toLowerCase();
@@ -177,6 +187,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         HEADER_EDITS.forEach(config => {
             if (!columns.some(c => !join(c) && c.name === config.field)) columns.push(search.createColumn({name:config.field,label:config.label}));
         });
+        SHIPMENT_FIELDS.filter(config => config.date).forEach(config => {
+            if (!columns.some(c => !join(c) && c.name === config.field)) {
+                columns.push(search.createColumn({name:config.field,label:config.label}));
+            }
+        });
         if (!columns.some(c => !join(c) && c.name === CONTAINER_TYPE_FIELD)) {
             columns.push(search.createColumn({name:CONTAINER_TYPE_FIELD,label:'Container Type'}));
         }
@@ -209,7 +224,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
         // Override the status criterion for this list request only.
         saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
-        const visible = columns.filter(c => (join(c) || !['vesselnumber', VOYAGE_FIELD].includes(c.name)) && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
+        const visible = columns.filter(c => (join(c) || !['vesselnumber', VOYAGE_FIELD, ...SHIPMENT_FIELDS.filter(config => !config.date).map(config => config.field)].includes(c.name)) && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
         const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: !join(c) && c.name === SEAL_FIELD ? 'Seal Number' : c.name === QC_FIELD ? 'QC Status' : c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
         const groups = new Map();
@@ -1062,9 +1077,9 @@ const identity = row => JSON.stringify([
                         return '<td>' + weeks + (overdue ? '<span class="eta-overdue-label">Overdue</span>' : '') + '</td>';
                     }
                     if (!c.join && c.name === 'custrecord_mi_container_type') {
-                        const value = ((s.cells[c.key] || [])[0] || {}).value || '';
-                        return '<td><select aria-label="Container Type" disabled data-readonly="true">' +
-                            options(dropdownOptions.containerType,value) + '</select></td>';
+                        const container = (s.cells[c.key] || [])[0] || {};
+                        const option = dropdownOptions.containerType.find(entry => entry.id === container.value);
+                        return '<td>' + escape(option ? option.name : container.text || container.value || '') + '</td>';
                     }
                     const config = !c.join && headerEdits.find(config => config.field === c.name);
                     if (config) {
