@@ -6,6 +6,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 (search, record, runtime, url, file, log, format, crypto, encode) => {
     const TITLE = 'Inbound Shipment Receipt Validation | View 2';
     const TRANSIT_FIELD = 'custrecord_transit_status';
+    const VOYAGE_FIELD = 'custrecord_voyage_reference';
     const CONTAINER_TYPE_FIELD = 'custrecord_mi_container_type';
     // Active values verified in NetSuite custom lists 1625 and 1626.
     const DROPDOWN_OPTIONS = {
@@ -203,7 +204,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
         // Override the status criterion for this list request only.
         saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
-        const visible = columns.filter(c => (join(c) || c.name !== 'vesselnumber') && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
+        const visible = columns.filter(c => (join(c) || !['vesselnumber', VOYAGE_FIELD].includes(c.name)) && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
         const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: !join(c) && c.name === SEAL_FIELD ? 'Seal Number' : c.name === QC_FIELD ? 'QC Status' : c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
         const groups = new Map();
