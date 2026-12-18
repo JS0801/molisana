@@ -15,7 +15,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     const SHIPMENT_STATUSES = [
         {id:'inTransit',name:'In Transit'},
         {id:'partiallyReceived',name:'Partially Received'},
-        {id:'received',name:'Received'}
+        {id:'received',name:'Received'},
+        {id:'toBeShipped',name:'To Be Shipped',allOnly:true},
+        {id:'closed',name:'Closed',allOnly:true}
     ];
     const PARAM = 'custscript_ibs_validation_search';
     let lineMaps = new WeakMap();
@@ -725,19 +727,19 @@ const identity = row => JSON.stringify([
                 '<div class="filter-field"><label for="filter-' + name + '">' + label + '</label><input id="filter-' + name + '" name="' + name + '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="choices-' + name + '" placeholder="Type to search"><div id="choices-' + name + '" class="filter-choices" hidden></div></div>').join('') +
                 '<div class="filter-field"><label for="filter-transit">Transit Status</label><select id="filter-transit"><option value="">All</option><option value="1">Ocean</option><option value="2">Port</option><option value="3">Terminal</option><option value="4">Yard</option></select></div>' +
                 '<div class="filter-field"><label for="filter-shipment-status">INBSHIP Status</label><select id="filter-shipment-status"><option value="">All</option>' +
-                SHIPMENT_STATUSES.map(status => '<option value="' + status.id + '"' + (status.id === 'inTransit' ? ' selected' : '') + '>' + status.name + '</option>').join('') +
+                SHIPMENT_STATUSES.filter(status => !status.allOnly).map(status => '<option value="' + status.id + '"' + (status.id === 'inTransit' ? ' selected' : '') + '>' + status.name + '</option>').join('') +
                 '</select></div><button type="button" id="clear">Clear</button></form>' +
             '<div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
             '<div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="Inventory Detail" hidden><div class="dialog"><div class="dialog-head"><strong>Inventory Detail</strong><button id="close">×</button></div><div id="detailBody" class="dialog-body"></div><div class="dialog-actions"><button id="cancel">Cancel</button><button id="ok" class="primary">OK</button></div></div></div>' +
             '<div id="imageModal" class="modal" role="dialog" aria-modal="true" aria-label="Image preview" hidden><div class="image-dialog"><button id="closeImage">Close</button><img id="largeImage" alt="Full size image"></div></div>' +
-            '<script>(' + client.toString() + ')(' + JSON.stringify(endpoint).replace(/</g, '\\u003c') + ');</script></body></html>';
+            '<script>(' + client.toString() + ')(' + JSON.stringify(endpoint).replace(/</g, '\\u003c') + ',' + JSON.stringify(SHIPMENT_STATUSES.map(status => status.id)) + ');</script></body></html>';
     }
 
     function styles() {
         return `.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
-    function client(endpoint) {
+    function client(endpoint, shipmentStatuses) {
         const $ = id => document.getElementById(id);
         const escape = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         const transitOptions = [{id:'1',name:'Ocean'},{id:'2',name:'Port'},{id:'3',name:'Terminal'},{id:'4',name:'Yard'}];
@@ -930,13 +932,22 @@ const identity = row => JSON.stringify([
             $('editCount').textContent = Object.keys(edits).length;
             setBusy(busy);
         }
+        async function loadShipments() {
+            const shipmentStatus = $('filter-shipment-status').value;
+            if (shipmentStatus) return request('list', {shipmentStatus});
+            const batches = await Promise.all(shipmentStatuses.map(status => request('list', {shipmentStatus:status})));
+            const shipments = new Map();
+            batches.forEach(batch => batch.shipments.forEach(shipment => shipments.set(shipment.id, shipment)));
+            return Object.assign({}, batches[0], {shipments:Array.from(shipments.values()).sort((a,b) =>
+                Number(a.id) - Number(b.id))});
+        }
         async function load(discard, statusBeforeChange) {
             if (busy) return;
             if (discard && Object.keys(edits).length && !confirm('Discard pending changes and refresh?')) return;
             if (discard) edits = {};
             setBusy(true); message('Loading shipments…');
             try {
-                data = await request('list', {shipmentStatus:$('filter-shipment-status').value});
+                data = await loadShipments();
                 defaultQcDrafts(); message(''); render();
             } catch(error) {
                 if (statusBeforeChange !== undefined) $('filter-shipment-status').value = statusBeforeChange;
@@ -1068,7 +1079,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
                     saved++;
                 }
-                data = await request('list', {shipmentStatus:$('filter-shipment-status').value});
+                data = await loadShipments();
                 defaultQcDrafts();
                 message('Changes saved for ' + saved + ' shipment(s).');
             } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
