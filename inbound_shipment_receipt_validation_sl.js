@@ -4,7 +4,7 @@
  */
 define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
 (search, record, runtime, url, file, log, format, crypto, encode) => {
-    const TITLE = 'Inbound Shipment Receipt Validation';
+    const TITLE = 'Inbound Shipment Receipt Validation (Admin)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
     const CONTAINER_TYPE_FIELD = 'custrecord_mi_container_type';
@@ -103,7 +103,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const access = employee.custentity_external_portal_access;
         const ids = Array.isArray(access) ? access.map(v => text(v && v.value !== undefined ? v.value : v)) : text(access).split(',').map(v => v.trim());
         if (yes(employee.isinactive) || !ids.includes(PORTAL_ACCESS_ID)) {
-            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation.', false);
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation (Admin).', false);
             return null;
         }
         return {userId:empid, external:true, ts, sig};
