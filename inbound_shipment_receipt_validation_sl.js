@@ -1096,6 +1096,41 @@ const identity = row => JSON.stringify([
             return column ? expectedEtaWeeks(shipment.cells[column.key] || []) : [];
         }
 
+        // Workbook order. Preserve any extra search columns after the listed fields.
+        const mainOrder = [
+            'shipmentnumber','custrecord157','cnContainer','custrecord158','expectedshippingdate',
+            'custrecord_port_eta','expectedEtaWeek','vesselnumber','totalPallets','memo',
+            'custrecord_mi_container_type','custrecord_conatiner_images','custrecord_voyage_reference',
+            'shipperName','custrecord_mi_ibs_port_dest','custrecord_mi_ibs_customs_cleared',
+            'custrecord_mi_ibs_pickup_number','custrecord_mi_ibs_ocean_date','custrecord_mi_ibs_port_date',
+            'custrecord_mi_ibs_terminal_date','custrecord_mi_drayage','custrecord_mi_ibs_yard_date',
+            'custrecord_mi_assigned_lumper','custrecord_inbship_empty_at_terminal','custrecord_transit_status'
+        ];
+        const detailOrder = [
+            'item','description','purchaseorder','vendor','quantityexpected','palletsExpected',
+            'quantityreceived','quantityremaining','inventoryButton','custrecord_mi_ibs_item_memo',
+            'receipt','custitem_atlas_item_image','custrecord_mi_open_issue','receivinglocation',
+            'custrecord_mi_qc_status','custrecord_mi_label_instructions'
+        ];
+        function orderColumns(columns, order, pallet) {
+            const rank = c => {
+                const id = c === pallet ? 'palletsExpected' : c.join === 'itemreceipt' ? 'receipt' : c.name || c.key;
+                const i = order.indexOf(id);
+                return i < 0 ? order.length : i;
+            };
+            columns.sort((a,b) => rank(a) - rank(b));
+        }
+        function palletFooter(columns, pallet, total, controls) {
+            if (!pallet) return '';
+            const index = columns.indexOf(pallet) + (controls ? 1 : 0);
+            const count = columns.length + (controls ? 1 : 0);
+            const cells = Array.from({length:count}, (_,i) => {
+                if (i === index) return '<td aria-label="Pallet total">' + escape(total) + '</td>';
+                if (i === index - 1) return '<td style="text-align:right">Total</td>';
+                return '<td></td>';
+            });
+            return '<tfoot><tr>' + cells.join('') + '</tr></tfoot>';
+        }
         function render() {
             const shown = filteredShipments();
             shownShipments = shown;
@@ -1110,6 +1145,7 @@ const identity = row => JSON.stringify([
                 const etaIndex = portEtaIndex < 0 ? allHeaders.indexOf(shippingDateColumn) : portEtaIndex;
                 allHeaders.splice(etaIndex + 1, 0, {key:'expectedEtaWeek',label:'ETA Week Number'});
             }
+            orderColumns(allHeaders, mainOrder);
             shipmentColumns = allHeaders;
             const headers = allHeaders.filter(column => !hiddenColumns.has(column.key));
             $('shipment-columns').innerHTML = allHeaders.map(column =>
@@ -1118,21 +1154,9 @@ const identity = row => JSON.stringify([
             const now = new Date();
             const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
             const items = data.columns.filter(c => c.section === 'item');
-            const memoIndex = items.findIndex(c => c.name === 'custrecord_mi_ibs_item_memo');
-            if (memoIndex >= 0) {
-                const memoColumn = items.splice(memoIndex, 1)[0];
-                const transactionIndex = items.findIndex(c => c.join === 'itemreceipt');
-                items.splice(transactionIndex >= 0 ? transactionIndex : items.length, 0, memoColumn);
-            }
-            const locationIndex = items.findIndex(c => !c.join && c.name === 'receivinglocation');
-            if (locationIndex >= 0) {
-                const locationColumn = items.splice(locationIndex, 1)[0];
-                const statusIndex = items.findIndex(c => c.name === 'custrecord_mi_qc_status');
-                items.splice(statusIndex >= 0 ? statusIndex : items.length, 0, locationColumn);
-            }
             const palletColumn = items.find(column => column.label.trim().replace(/\s+/g, ' ').toLowerCase() === 'qty pallets expected');
-            const remaining = items.findIndex(c => c.name === 'quantityremaining');
-            items.splice(remaining >= 0 ? remaining + 1 : items.length,0,{key:'inventoryButton',label:'Inventory Detail'});
+            items.push({key:'inventoryButton',label:'Inventory Detail'});
+            orderColumns(items, detailOrder, palletColumn);
             let html = '<thead><tr><th></th>' + headers.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
             shown.forEach(s => {
                 const readOnly = s.editable ? '' : ' disabled data-readonly="true"';
@@ -1237,14 +1261,13 @@ const identity = row => JSON.stringify([
                         }).join('') + '</tr>';
                     });
                     const lineTotal = palletColumn ? palletTotal(s.lines, line => line.cells[palletColumn.key]) : 'Unavailable';
-                    html += '</tbody><tfoot><tr><td colspan="' + items.length + '">Expected pallets: ' + escape(lineTotal) +
-                        '</td></tr></tfoot></table></div></td></tr>';
+                    html += '</tbody>' + palletFooter(items, palletColumn, lineTotal, false) + '</table></div></td></tr>';
                 }
             });
             html += '</tbody>';
             if (!shown.length) html += '<tbody><tr><td class="empty" colspan="' + (headers.length+1) + '">No matching shipments.</td></tr></tbody>';
             const visibleTotal = palletTotal(shown, shipment => shipment.cells.totalPallets);
-            html += '<tfoot><tr><td colspan="' + (headers.length + 1) + '">Pallets in filtered shipments: ' + escape(visibleTotal) + '</td></tr></tfoot>';
+            html += palletFooter(headers, headers.find(c => c.key === 'totalPallets'), visibleTotal, true);
             $('shipments').innerHTML = html;
             $('shipCount').textContent = shown.length;
             $('lineCount').textContent = shown.reduce((sum,s) => sum+s.lines.length,0);
