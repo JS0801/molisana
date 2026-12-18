@@ -300,14 +300,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     function preloadDetails(shipments, columns) {
         const rulesByItem = {}, unitsByItem = {}, binsByLocation = {};
         let statuses;
+        const readOnlyRules = {lot:false,serial:false,bins:false,statuses:runtime.isFeatureInEffect({feature:'INVENTORYSTATUS'})};
         const itemColumn = columns.find(c => !c.join && c.name === 'item');
         shipments.forEach(shipment => shipment.lines.forEach(line => {
             const state = line.stored;
-            if (!rulesByItem[line.itemId]) rulesByItem[line.itemId] = itemRules(line.itemId);
-            const rules = rulesByItem[line.itemId];
+            const canEdit = shipment.editable;
+            if (canEdit && !rulesByItem[line.itemId]) rulesByItem[line.itemId] = itemRules(line.itemId);
+            const rules = canEdit ? rulesByItem[line.itemId] : readOnlyRules;
             const unitKey = line.itemId + ':' + state.unit;
-            if (!unitsByItem[unitKey]) unitsByItem[unitKey] = unitInfo(line.itemId, state.unit);
-            const units = unitsByItem[unitKey];
+            if (canEdit && !unitsByItem[unitKey]) unitsByItem[unitKey] = unitInfo(line.itemId, state.unit);
+            const units = canEdit ? unitsByItem[unitKey] : {rate:1,name:'shipment units'};
             if (rules.bins && state.locationId && !binsByLocation[state.locationId]) {
                 binsByLocation[state.locationId] = options('bin', [['location','anyof',state.locationId], 'AND', ['inactive','is','F']], 'binnumber');
             }
@@ -986,7 +988,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             const expiryField = active.rules.lot ? '<label>' + label('expirationdate','Expiry Date') + '<input id="inv-expiry" type="date"></label>' : '';
             const binField = active.rules.bins ? '<label>' + label('binnumber','Bin') + '<select id="inv-bin">' + options(active.bins,'') + '</select></label>' : '';
             const statusField = active.rules.statuses ? '<label>' + label('status','Status') + '<select id="inv-status">' + options(active.statuses,'') + '</select></label>' : '';
-            $('detailBody').innerHTML = '<div class="hint">Quantities in ' + escape(active.units.name || 'base units') + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
+            $('detailBody').innerHTML = '<div class="hint">' + (active.readOnly ? 'Shipment quantities use shipment units. Assignment quantities are shown as stored.' : 'Quantities in ' + escape(active.units.name || 'base units')) + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
                 '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
                 '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
             $('detailBody').querySelectorAll('button,input,select').forEach(control => control.disabled = active.readOnly);
