@@ -30,11 +30,12 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     const EMPTIED_FIELD = SHIPMENT_FIELDS.find(config => config.key === 'emptiedDate');
     const HEADER_EDITS = [
         EMPTIED_FIELD,
-        {field:TRANSIT_FIELD, key:'transitStatus', original:'transitOriginal', label:'Transit Status', ids:['','1','2','3','4']},
         {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
         {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
     ];
     const SEAL_FIELD = 'custrecord158';
+    const LABEL_INSTRUCTIONS_FIELD = 'custrecord_mi_label_instructions';
+    const PURCHASE_MEMO_FIELD = 'custitem4';
     const ITEM_MEMO_FIELD = 'custrecord_mi_ibs_item_memo';
     const ITEM_MEMO_MAX_LENGTH = 300;
     const QC_FIELD = 'custrecord_mi_qc_status';
@@ -206,6 +207,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.some(c => join(c) === 'inboundshipmentitem' && c.name === ITEM_MEMO_FIELD)) {
             columns.push(search.createColumn({name:ITEM_MEMO_FIELD,join:'inboundShipmentItem',label:'Item Memo'}));
         }
+        if (!columns.some(c => join(c) === 'inboundshipmentitem' && c.name === LABEL_INSTRUCTIONS_FIELD)) {
+            columns.push(search.createColumn({name:LABEL_INSTRUCTIONS_FIELD,join:'inboundShipmentItem',label:'Label Instructions'}));
+        }
+        const purchaseMemo = columns.find(c => join(c) === 'item' && c.name === PURCHASE_MEMO_FIELD) ||
+            search.createColumn({name:PURCHASE_MEMO_FIELD,join:'item'});
         const baseId = columns.find(c => !join(c) && c.name === 'internalid');
         const itemColumn = columns.find(c => !join(c) && c.name === 'item');
         if (!baseId || !itemColumn) throw Error('The search needs Internal Id and Item columns.');
@@ -213,7 +219,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.includes(lineColumn)) columns.push(lineColumn);
         const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
-        saved.columns = columns.concat([locationColumn, unitColumn].filter(c => !columns.includes(c)));
+        saved.columns = columns.concat([locationColumn, unitColumn, purchaseMemo].filter(c => !columns.includes(c)));
         const shipmentStatus = filters.shipmentStatus === undefined ? 'inTransit' : text(filters.shipmentStatus);
         if (shipmentStatus && !SHIPMENT_STATUSES.some(status => status.id === shipmentStatus)) {
             throw Error('Invalid INBSHIP Status.');
@@ -229,7 +235,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
         // Override the status criterion for this list request only.
         saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
-        const visible = columns.filter(c => (join(c) || !['vesselnumber', VOYAGE_FIELD, ...SHIPMENT_FIELDS.filter(config => !config.date).map(config => config.field)].includes(c.name)) && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
+        const visible = columns.filter(c => c !== purchaseMemo && (join(c) || !['vesselnumber', VOYAGE_FIELD, ...SHIPMENT_FIELDS.filter(config => !config.date).map(config => config.field)].includes(c.name)) && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
         const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: !join(c) && c.name === SEAL_FIELD ? 'Seal Number' : c.name === QC_FIELD ? 'QC Status' : (!join(c) && SHIPMENT_FIELDS.find(config => config.field === c.name)?.label) || c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
         const groups = new Map();
@@ -263,6 +269,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     return column ? result.getValue(column) : '';
                 };
                 line.poId = text(get('purchaseorder'));
+                line.purchaseMemo = text(result.getValue(purchaseMemo));
                 const qcColumn = columns.find(c => c.name === QC_FIELD);
                 const issueColumn = columns.find(c => c.name === 'custrecord_mi_open_issue');
                 line.openIssueOriginal = text(issueColumn ? result.getValue(issueColumn) : '');
@@ -722,7 +729,7 @@ const identity = row => JSON.stringify([
                     const value = config.date ? (desired ? parseDate(desired, config.label + ' date') : null) : desired;
                     shipment.setValue({fieldId:config.field,value});
                     headerChanges.push(config.field);
-                    if (config.field === TRANSIT_FIELD) transitChanged = true;
+
                 }
             });
         }
@@ -804,6 +811,17 @@ const identity = row => JSON.stringify([
             log.debug({title: 'IBS line validated', details: {shipmentId, lineId, before:detail.inventory.rows.length, rows: change.rows.length, total, maximum: detail.max}});
         }
         if (!changed.size && !headerChanges.length) return {id:shipmentId,lines:0};
+        // Read the record after applying draft dates. Never accept a status supplied by the browser.
+        const stages = ['oceanDate','portDate','terminalDate','yardDate'];
+        const stage = stages.reduce((last, key, i) => {
+            const fieldId = SHIPMENT_FIELDS.find(f => f.key === key).field;
+            return shipment.getValue({fieldId}) ? String(i + 1) : last;
+        }, '');
+        if (stage && stage !== text(shipment.getValue({fieldId:TRANSIT_FIELD}))) {
+            shipment.setValue({fieldId:TRANSIT_FIELD,value:stage});
+            transitChanged = true;
+            headerChanges.push(TRANSIT_FIELD);
+        }
         const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
@@ -829,7 +847,7 @@ const identity = row => JSON.stringify([
     }
 
     function styles() {
-        return `.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}main:has(#print-receipts:not(:empty)){border:0;margin:0}#print-receipts:not(:empty){display:block}#print-receipts article+article{break-before:page}#print-receipts h2{font-size:16pt}#print-receipts td,#print-receipts th{white-space:normal}}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+        return `#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.photo-controls{display:flex;gap:6px;align-items:center;margin-top:5px}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}main:has(#print-receipts:not(:empty)){border:0;margin:0}#print-receipts:not(:empty){display:block}#print-receipts article+article{break-before:page}#print-receipts h2{font-size:16pt}#print-receipts td,#print-receipts th{white-space:normal}}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
     function client(endpoint, shipmentStatuses, dropdownOptions, itemMemoMaxLength, emptiedField) {
@@ -838,7 +856,6 @@ const identity = row => JSON.stringify([
         const transitOptions = [{id:'1',name:'Ocean'},{id:'2',name:'Port'},{id:'3',name:'Terminal'},{id:'4',name:'Yard'}];
         const headerEdits = [
             emptiedField,
-            {field:'custrecord_transit_status',key:'transitStatus',original:'transitOriginal',label:'Transit Status',options:transitOptions},
             {field:'custrecord_mi_assigned_lumper',key:'lumper',original:'lumperOriginal',label:'Assigned Lumper',options:[{id:'1',name:'Cole'},{id:'2',name:'Midas'}]},
             {field:'custrecord_mi_drayage',key:'drayage',original:'drayageOriginal',label:'Assigned Drayage',options:[{id:'1',name:'Carmel'},{id:'2',name:'18 Wheels'}]}
         ];
@@ -913,14 +930,33 @@ const identity = row => JSON.stringify([
         }
         function filteredShipments() {
             const transit = $('filter-transit').value;
-            const column = data.columns.find(c => !c.join && c.name === 'custrecord_transit_status');
-            return data.shipments.filter(s => {
-                if (!Object.keys(selected).every(name => !selected[name] || filterValues(s,name).includes(selected[name]))) return false;
-                if (!transit) return true;
-                const draft = edits[key(s.id,'header')];
-                if (draft && draft.transitStatus !== undefined) return draft.transitStatus === transit;
-                return !!column && (s.cells[column.key] || []).some(cell => cell.value === transit);
+            return data.shipments.filter(s =>
+                Object.keys(selected).every(name => !selected[name] || filterValues(s,name).includes(selected[name])) &&
+                (!transit || milestone(s).id === transit));
+        }
+        function milestone(s, today) {
+            const draft = edits[key(s.id,'header')] || {};
+            const stored = name => {
+                const col = data.columns.find(c => !c.join && c.name === name);
+                return (col && s.cells[col.key] || [])[0] || {};
+            };
+            const old = stored('custrecord_transit_status');
+            let id = old.value || '';
+            const dates = ['ocean','port','terminal','yard'].map((name,i) => {
+                const date = draft[name+'Date'] ?? stored('custrecord_mi_ibs_'+name+'_date').isoDate;
+                if (date) id = String(i+1);
+                return date;
             });
+            const late = [];
+            [21,3,7].forEach((days,i) => {
+                if (dates[i] && !dates[i+1] && today >= Date.parse(dates[i]+'T00:00:00Z') + days*86400000)
+                    late.push(transitOptions[i+1].name + ' overdue');
+            });
+            const option = transitOptions.find(o => o.id === id);
+            return {id, label:option ? option.name : old.text || '', late:late.join(', ')};
+        }
+        function headerText(shipment,column) {
+            return column.name === 'custrecord_transit_status' ? milestone(shipment).label : plainCell(shipment.cells[column.key]);
         }
         function hideChoices() {
             Object.keys(selected).forEach(name => { $('choices-'+name).hidden = true; $('filter-'+name).setAttribute('aria-expanded','false'); });
@@ -1010,7 +1046,7 @@ const identity = row => JSON.stringify([
             const lines = [columns.map(column => column.label)];
             selectedVisibleShipments().forEach(shipment => lines.push(columns.map(column =>
                 column.key === 'expectedEtaWeek' ? shipmentEtaWeeks(shipment).map(eta => eta.week).join(', ') :
-                    plainCell(shipment.cells[column.key]))));
+                    headerText(shipment,column))));
             const csv = lines.map(row => row.map(csvCell).join(',')).join('\r\n');
             const href = URL.createObjectURL(new Blob(['\uFEFF', csv], {type:'text/csv;charset=utf-8'}));
             const link = document.createElement('a');
@@ -1026,7 +1062,7 @@ const identity = row => JSON.stringify([
             $('print-receipts').innerHTML = selectedVisibleShipments().map(shipment => {
                 const fields = shipmentColumns.filter(column => !column.containerKey && !['custrecord_conatiner_images','expectedEtaWeek'].includes(column.key));
                 return '<article><h2>Inbound Container Receipt</h2><dl>' + fields.filter(column => column.name !== 'custrecord_conatiner_images').map(column =>
-                    '<dt>' + escape(column.label) + '</dt><dd>' + escape(plainCell(shipment.cells[column.key])) + '</dd>').join('') +
+                    '<dt>' + escape(column.label) + '</dt><dd>' + escape(headerText(shipment,column)) + '</dd>').join('') +
                     '</dl><table><thead><tr>' + items.map(column => '<th>' + escape(column.label) + '</th>').join('') +
                     '</tr></thead><tbody>' + shipment.lines.map(line => '<tr>' + items.map(column =>
                         '<td>' + escape(plainCell(line.cells[column.key])) + '</td>').join('') + '</tr>').join('') + '</tbody></table></article>';
@@ -1077,8 +1113,9 @@ const identity = row => JSON.stringify([
                 const readOnly = s.editable ? '' : ' disabled data-readonly="true"';
                 const etaWeeks = shipmentEtaWeeks(s);
                 const overdue = etaWeeks.some(eta => today >= eta.nextMonday);
-                const rowClasses = [overdue ? 'eta-overdue' : '', markedShipments.has(s.id) ? 'manual-highlight' : ''].join(' ');
-                html += '<tr class="' + rowClasses + '"><td><input class="shipment-select" type="checkbox" aria-label="Select shipment" data-select-shipment="' + escape(s.id) + '"' +
+                const stage = milestone(s,today);
+                const rowClasses = [stage.late ? 'milestone-late' : '', overdue ? 'eta-overdue' : '', markedShipments.has(s.id) ? 'manual-highlight' : ''].join(' ');
+                html += '<tr class="' + rowClasses + '" title="' + escape(stage.late) + '"><td><input class="shipment-select" type="checkbox" aria-label="Select shipment" data-select-shipment="' + escape(s.id) + '"' +
                     (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
                     if (c.key === 'expectedEtaWeek') {
                         const weeks = [...new Set(etaWeeks.map(eta => eta.week))].join('<br>');
@@ -1089,6 +1126,8 @@ const identity = row => JSON.stringify([
                         const option = dropdownOptions.containerType.find(entry => entry.id === container.value);
                         return '<td>' + escape(option ? option.name : container.text || container.value || '') + '</td>';
                     }
+                    if (c.name === 'custrecord_transit_status') return '<td>' + escape(stage.label) +
+                        (stage.late ? '<span class="eta-overdue-label">' + escape(stage.late) + '</span>' : '') + '</td>';
                     const config = !c.join && headerEdits.find(config => config.field === c.name);
                     if (config && config.date) {
                         const draft = edits[key(s.id,'header')];
@@ -1101,10 +1140,6 @@ const identity = row => JSON.stringify([
                     if (config) {
                         const draft = edits[key(s.id,'header')];
                         const original = ((s.cells[c.key] || [])[0] || {}).value || '';
-                        if (config.key === 'transitStatus') {
-                            const status = config.options.find(option => option.id === original);
-                            return '<td>' + escape(status ? status.name : original) + '</td>';
-                        }
                         const dirty = draft && draft[config.key] !== undefined;
                         const value = dirty ? draft[config.key] : original;
                         return '<td class="' + (dirty ? 'dirty' : '') + '"><select aria-label="' + escape(config.label) + '" data-header="' + config.key + '" data-shipment="' + escape(s.id) + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(config.options,value) + '</select></td>';
@@ -1123,6 +1158,18 @@ const identity = row => JSON.stringify([
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
                             if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
+                            if (c.name === 'custitem_atlas_item_image') {
+                                const k = key(s.id,l.id), photo = photos.get(k);
+                                return '<td>' + cell(l.cells[c.key]) + '<div class="photo-controls">' +
+                                    (photo ? '<img class="thumb" alt="Temporary preview" data-image="' + escape(photo) + '" src="' + escape(photo) + '">' : '') +
+                                    '<button type="button" data-camera="' + escape(k) + '">&#128247; ' + (photo ? 'Retake' : 'Camera') + '</button>' +
+                                    (photo ? '<button data-discard="' + escape(k) + '">Remove</button>' : '') +
+                                    '</div><small>Preview only. Cleared on page reload.</small></td>';
+                            }
+                            if (c.name === 'custrecord_mi_label_instructions') {
+                                const original = ((l.cells[c.key] || [])[0] || {}).value || '';
+                                return '<td>' + escape(original || l.purchaseMemo) + '</td>';
+                            }
                             if (c.name === 'custrecord_mi_ibs_item_memo') {
                                 const dirty = draft && draft.itemMemo !== undefined;
                                 const original = ((l.cells[c.key] || [])[0] || {}).value || '';
@@ -1416,9 +1463,73 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             });
             render();
         };
+        const photos = new Map();
+        const picker = document.createElement('input');
+        picker.type = 'file';
+        picker.accept = 'image/*';
+        picker.setAttribute('capture','environment');
+        picker.hidden = true;
+        const camera = document.createElement('dialog');
+        camera.id = 'cameraDialog';
+        camera.innerHTML = '<strong>Temporary item photo</strong><p>Preview only. Nothing will be uploaded.</p>' +
+            '<video autoplay muted playsinline></video><p role="status"></p><button disabled>Capture</button> <button>Choose photo</button> <button>Cancel</button>';
+        document.body.append(picker,camera);
+        const video = camera.querySelector('video');
+        const [capture,choose,cancel] = camera.querySelectorAll('button');
+        const notice = camera.querySelector('[role=status]');
+        let photoKey, generation = 0;
+        function stopVideo() {
+            generation++;
+            if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
+            video.srcObject = null;
+            capture.disabled = true;
+        }
+        function discard(k) {
+            if (photos.has(k)) URL.revokeObjectURL(photos.get(k));
+            photos.delete(k);
+        }
+        function preview(k,file) {
+            if (!file || !file.type.startsWith('image/')) return;
+            const href = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => { discard(k); photos.set(k,href); render(); };
+            img.onerror = () => { URL.revokeObjectURL(href); message('Cannot preview that photo. Try a JPEG or PNG.'); };
+            img.src = href;
+        }
+        picker.onchange = () => { preview(photoKey,picker.files[0]); picker.value = ''; };
+        camera.onclose = stopVideo;
+        window.addEventListener('pagehide', () => { if (camera.open) camera.close(); stopVideo(); });
+        cancel.onclick = () => camera.close();
+        choose.onclick = () => { camera.close(); picker.click(); };
+        video.onloadedmetadata = () => { capture.disabled = !video.videoWidth; };
+        capture.onclick = () => {
+            if (!video.videoWidth) return;
+            const canvas = document.createElement('canvas'), k = photoKey;
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext('2d').drawImage(video,0,0);
+            canvas.toBlob(file => preview(k,file),'image/jpeg',0.9);
+            camera.close();
+        };
+        async function openCamera(k) {
+            photoKey = k;
+            const current = ++generation;
+            notice.textContent = 'Waiting for camera access…';
+            camera.showModal();
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+                if (!camera.open || generation !== current) { stream.getTracks().forEach(t => t.stop()); return; }
+                video.srcObject = stream;
+                notice.textContent = '';
+            } catch (_) {
+                if (current === generation) notice.textContent = 'Camera unavailable. Choose a photo or allow camera access.';
+            }
+        }
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
             if (button && !busy) {
+                if (button.dataset.camera) openCamera(button.dataset.camera);
+                if (button.dataset.discard) { discard(button.dataset.discard); render(); }
                 if (button.dataset.expand) { const id = button.dataset.expand; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
                 if (button.dataset.detail) { const ids = button.dataset.detail.split(':'); openDetail(ids[0],ids[1]); }
             }
