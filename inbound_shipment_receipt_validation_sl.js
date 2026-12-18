@@ -12,6 +12,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
     ];
     const QC_FIELD = 'custrecord_mi_qc_status';
+    const SHIPMENT_STATUSES = [
+        {id:'inTransit',name:'In Transit'},
+        {id:'partiallyReceived',name:'Partially Received'},
+        {id:'received',name:'Received'}
+    ];
     const PARAM = 'custscript_ibs_validation_search';
     let lineMaps = new WeakMap();
     const EPSILON = 0.00000001;
@@ -142,12 +147,21 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
         saved.columns = columns.concat([locationColumn, unitColumn].filter(c => !columns.includes(c)));
-        const extra = [];
+        const shipmentStatus = filters.shipmentStatus === undefined ? 'inTransit' : text(filters.shipmentStatus);
+        if (shipmentStatus && !SHIPMENT_STATUSES.some(status => status.id === shipmentStatus)) {
+            throw Error('Invalid INBSHIP Status.');
+        }
+        const statusColumn = columns.find(c => !join(c) && c.name === 'status') || search.createColumn({name:'status'});
+        if (!saved.columns.includes(statusColumn)) saved.columns = saved.columns.concat(statusColumn);
+        const extra = shipmentStatus ? [search.createFilter({
+            name:'status', operator:search.Operator.ANYOF, values:shipmentStatus
+        })] : [];
         [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', 'custrecord_seal_number_custom']].forEach(([key, field]) => {
             if (text(filters[key]).trim()) extra.push(search.createFilter({name: 'formulatext', formula: '{' + field + '}', operator: search.Operator.CONTAINS, values: text(filters[key]).trim()}));
         });
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
-        saved.filters = saved.filters.concat(extra);
+        // Override the status criterion for this list request only.
+        saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
         const visible = columns.filter(c => c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
         const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
@@ -164,7 +178,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 const itemId = text(result.getValue(itemColumn));
                 const lineId = validId(result.getValue(lineColumn));
                 if (!itemId) throw Error('The search returned an empty Item value.');
-                if (!groups.has(shipmentId)) groups.set(shipmentId, {id: shipmentId, cells: {}, lines: new Map()});
+                if (!groups.has(shipmentId)) {
+                    const rawStatus = text(result.getValue(statusColumn));
+                    let statusLabel = '';
+                    if (!shipmentStatus) {
+                        try { statusLabel = text(result.getText(statusColumn)); } catch (_) {}
+                    }
+                    const editable = shipmentStatus === 'inTransit' || (!shipmentStatus &&
+                        [rawStatus, statusLabel].some(value => value.replace(/\s+/g, '').toLowerCase() === 'intransit'));
+                    groups.set(shipmentId, {id:shipmentId, editable, cells:{}, lines:new Map()});
+                }
                 const shipment = groups.get(shipmentId);
                 if (!shipment.lines.has(lineId)) shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
                 const line = shipment.lines.get(lineId);
@@ -200,7 +223,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     let label;
                     try { label = result.getText(column); } catch (_) { label = ''; }
                     const cell = {value: text(value), text: text(label || value)};
-                    if (!m.join && m.name === 'custrecord_port_eta' && value) {
+                    if (!m.join && ['custrecord_port_eta','expectedshippingdate'].includes(m.name) && value) {
                         cell.isoDate = isoDate(format.parse({value:text(value),type:format.Type.DATE}));
                     }
                     if (m.section === 'inventory') {
@@ -698,8 +721,12 @@ const identity = row => JSON.stringify([
         return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + TITLE + '</title><style>' + styles() + '</style></head><body>' +
             '<main><header><div><h1>' + TITLE + '</h1><p>Review shipments and validate inventory details</p></div><div><button id="refresh">Refresh</button> <button id="submit" class="primary" disabled>Submit</button></div></header>' +
             '<section class="metrics"><div><b id="shipCount">0</b>Shipments</div><div><b id="lineCount">0</b>Item Lines</div><div><b id="editCount">0</b>Pending Changes</div></section>' +
-            '<form id="filters">' + [['ibs','Shipment Number'],['container','Container Number'],['seal','Seal Number']].map(([name,label]) =>
-                '<div class="filter-field"><label for="filter-' + name + '">' + label + '</label><input id="filter-' + name + '" name="' + name + '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="choices-' + name + '" placeholder="Type to search"><div id="choices-' + name + '" class="filter-choices" hidden></div></div>').join('') + '<button type="button" id="clear">Clear</button></form>' +
+            '<form id="filters">' + [['ibs','Shipment Number'],['container','Container Number'],['seal','Seal Number'],['eta','ETA Week Number'],['vessel','Vessel']].map(([name,label]) =>
+                '<div class="filter-field"><label for="filter-' + name + '">' + label + '</label><input id="filter-' + name + '" name="' + name + '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="choices-' + name + '" placeholder="Type to search"><div id="choices-' + name + '" class="filter-choices" hidden></div></div>').join('') +
+                '<div class="filter-field"><label for="filter-transit">Transit Status</label><select id="filter-transit"><option value="">All</option><option value="1">Ocean</option><option value="2">Port</option><option value="3">Terminal</option><option value="4">Yard</option></select></div>' +
+                '<div class="filter-field"><label for="filter-shipment-status">INBSHIP Status</label><select id="filter-shipment-status"><option value="">All</option>' +
+                SHIPMENT_STATUSES.map(status => '<option value="' + status.id + '"' + (status.id === 'inTransit' ? ' selected' : '') + '>' + status.name + '</option>').join('') +
+                '</select></div><button type="button" id="clear">Clear</button></form>' +
             '<div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
             '<div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="Inventory Detail" hidden><div class="dialog"><div class="dialog-head"><strong>Inventory Detail</strong><button id="close">×</button></div><div id="detailBody" class="dialog-body"></div><div class="dialog-actions"><button id="cancel">Cancel</button><button id="ok" class="primary">OK</button></div></div></div>' +
             '<div id="imageModal" class="modal" role="dialog" aria-modal="true" aria-label="Image preview" hidden><div class="image-dialog"><button id="closeImage">Close</button><img id="largeImage" alt="Full size image"></div></div>' +
@@ -732,8 +759,8 @@ const identity = row => JSON.stringify([
         }
         const qcOptions = [{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},{id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}];
         const openIssueOptions = [{id:'1',name:'Pricing'},{id:'2',name:'Quantity'},{id:'3',name:'Freight'},{id:'4',name:'New Item'}];
-        const selected = {ibs:'',container:'',seal:''};
-        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord_seal_number_custom'};
+        const selected = {ibs:'',container:'',seal:'',eta:'',vessel:''};
+        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord_seal_number_custom',eta:'expectedshippingdate',vessel:'vesselnumber'};
         let data = {columns: [], shipments: []}, expanded = new Set(), edits = {}, active = null, busy = false;
         const key = (shipmentId, lineId) => shipmentId + ':' + lineId;
         const message = (value, error) => { $('message').textContent = value; $('message').className = error ? 'error' : 'success'; };
@@ -755,8 +782,8 @@ const identity = row => JSON.stringify([
             busy = value;
             $('submit').disabled = value || !Object.keys(edits).length;
             $('refresh').disabled = value;
-            $('filters').querySelectorAll('button,input').forEach(e => e.disabled = value);
-            $('shipments').querySelectorAll('select,button').forEach(e => e.disabled = value);
+            $('filters').querySelectorAll('button,input,select').forEach(e => e.disabled = value);
+            $('shipments').querySelectorAll('select,button').forEach(e => e.disabled = value || e.dataset.readonly === 'true');
         }
         function cell(values) {
             return (values || []).map(c => {
@@ -767,10 +794,27 @@ const identity = row => JSON.stringify([
         }
         function filterValues(shipment, name) {
             const column = data.columns.find(c => !c.join && c.name === filterFields[name]);
-            return column ? (shipment.cells[column.key] || []).map(c => c.text) : [];
+            const cells = column ? shipment.cells[column.key] || [] : [];
+            if (name !== 'eta') return cells.map(c => c.text);
+            return cells.filter(c => c.isoDate).map(c => {
+                const date = new Date(c.isoDate + 'T00:00:00Z');
+                date.setUTCDate(date.getUTCDate() + 35);
+                // The ISO week belongs to the year of its Thursday.
+                date.setUTCDate(date.getUTCDate() + 3 - (date.getUTCDay() + 6) % 7);
+                const yearStart = Date.UTC(date.getUTCFullYear(), 0, 1);
+                return String(Math.floor((date.getTime() - yearStart) / 604800000) + 1);
+            });
         }
         function filteredShipments() {
-            return data.shipments.filter(s => Object.keys(selected).every(name => !selected[name] || filterValues(s,name).includes(selected[name])));
+            const transit = $('filter-transit').value;
+            const column = data.columns.find(c => !c.join && c.name === 'custrecord_transit_status');
+            return data.shipments.filter(s => {
+                if (!Object.keys(selected).every(name => !selected[name] || filterValues(s,name).includes(selected[name]))) return false;
+                if (!transit) return true;
+                const draft = edits[key(s.id,'header')];
+                if (draft && draft.transitStatus !== undefined) return draft.transitStatus === transit;
+                return !!column && (s.cells[column.key] || []).some(cell => cell.value === transit);
+            });
         }
         function hideChoices() {
             Object.keys(selected).forEach(name => { $('choices-'+name).hidden = true; $('filter-'+name).setAttribute('aria-expanded','false'); });
@@ -791,7 +835,7 @@ const identity = row => JSON.stringify([
         }
         function defaultQcDrafts() {
             data.shipments.forEach(s => s.lines.forEach(l => {
-                if (l.qcEnabled && l.qcInitial !== l.qcOriginal) {
+                if (s.editable && l.qcEnabled && l.qcInitial !== l.qcOriginal) {
                     const k = key(s.id,l.id);
                     if (!edits[k]) edits[k] = {shipmentId:s.id,lineId:l.id,itemId:l.itemId,poId:l.poId,inventoryId:l.detail.inventory.id,qcStatus:l.qcInitial,qcOriginal:l.qcOriginal};
                 }
@@ -836,6 +880,7 @@ const identity = row => JSON.stringify([
             items.splice(remaining >= 0 ? remaining + 1 : items.length,0,{key:'inventoryButton',label:'Inventory Detail'});
             let html = '<thead><tr><th></th>' + headers.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
             shown.forEach(s => {
+                const readOnly = s.editable ? '' : ' disabled data-readonly="true"';
                 html += '<tr><td><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
                     const config = !c.join && headerEdits.find(config => config.field === c.name);
                     if (config) {
@@ -843,7 +888,7 @@ const identity = row => JSON.stringify([
                         const original = ((s.cells[c.key] || [])[0] || {}).value || '';
                         const dirty = draft && draft[config.key] !== undefined;
                         const value = dirty ? draft[config.key] : original;
-                        return '<td class="' + (dirty ? 'dirty' : '') + '"><select aria-label="' + escape(config.label) + '" data-header="' + config.key + '" data-shipment="' + escape(s.id) + '"' + (busy ? ' disabled' : '') + '>' + options(config.options,value) + '</select></td>';
+                        return '<td class="' + (dirty ? 'dirty' : '') + '"><select aria-label="' + escape(config.label) + '" data-header="' + config.key + '" data-shipment="' + escape(s.id) + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(config.options,value) + '</select></td>';
                     }
                     if (!c.join && c.name === 'custrecord_port_eta') {
                         return '<td>' + (s.cells[c.key] || []).map(value => {
@@ -861,15 +906,15 @@ const identity = row => JSON.stringify([
                             if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
                             if (!c.join && c.name === 'receivinglocation') {
                                 const value = draft && draft.locationId !== undefined ? draft.locationId : l.detail.locationId;
-                                return '<td class="' + (draft && draft.locationId !== undefined ? 'dirty' : '') + '"><select aria-label="Receiving Location" data-location="' + s.id + ':' + l.id + '"' + (busy ? ' disabled' : '') + '>' + options(data.locations || [], value) + '</select></td>';
+                                return '<td class="' + (draft && draft.locationId !== undefined ? 'dirty' : '') + '"><select aria-label="Receiving Location" data-location="' + s.id + ':' + l.id + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(data.locations || [], value) + '</select></td>';
                             }
                             if (c.name === 'custrecord_mi_open_issue') {
                                 const value = draft && draft.openIssue !== undefined ? draft.openIssue : l.openIssueOriginal;
-                                return '<td><select aria-label="Open Issue" data-issue="' + s.id + ':' + l.id + '"' + (busy ? ' disabled' : '') + '>' + options(openIssueOptions,value) + '</select></td>';
+                                return '<td><select aria-label="Open Issue" data-issue="' + s.id + ':' + l.id + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(openIssueOptions,value) + '</select></td>';
                             }
                             if (c.name === 'custrecord_mi_qc_status') {
                                 const value = draft && draft.qcStatus !== undefined ? draft.qcStatus : l.qcInitial;
-                                return '<td><select aria-label="QC Status" data-qc="' + s.id + ':' + l.id + '"' + (busy ? ' disabled' : '') + '>' + options(qcOptions,value) + '</select></td>';
+                                return '<td><select aria-label="QC Status" data-qc="' + s.id + ':' + l.id + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(qcOptions,value) + '</select></td>';
                             }
                             return '<td>' + cell(l.cells[c.key]) + '</td>';
                         }).join('') + '</tr>';
@@ -885,13 +930,18 @@ const identity = row => JSON.stringify([
             $('editCount').textContent = Object.keys(edits).length;
             setBusy(busy);
         }
-        async function load(discard) {
+        async function load(discard, statusBeforeChange) {
             if (busy) return;
             if (discard && Object.keys(edits).length && !confirm('Discard pending changes and refresh?')) return;
             if (discard) edits = {};
             setBusy(true); message('Loading shipments…');
-            try { data = await request('list'); defaultQcDrafts(); message(''); render(); }
-            catch(error) { message(error.message,true); }
+            try {
+                data = await request('list', {shipmentStatus:$('filter-shipment-status').value});
+                defaultQcDrafts(); message(''); render();
+            } catch(error) {
+                if (statusBeforeChange !== undefined) $('filter-shipment-status').value = statusBeforeChange;
+                message(error.message,true);
+            }
             finally { setBusy(false); }
         }
         function options(list, value) {
@@ -928,6 +978,8 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             $('detailBody').innerHTML = '<div class="hint">Quantities in ' + escape(active.units.name || 'base units') + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
                 '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
                 '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+            $('detailBody').querySelectorAll('button,input,select').forEach(control => control.disabled = active.readOnly);
+            $('ok').disabled = active.readOnly;
             active.editIndex = null;
             updateTotal();
         }
@@ -968,7 +1020,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if (!line || !line.detail) { message('Inventory detail is not available. Refresh the page.',true); return; }
             const stored = line.detail;
             const draft = edits[key(shipmentId,lineId)];
-            active = Object.assign({}, stored, {rows:JSON.parse(JSON.stringify(draft && draft.rows ? draft.rows : stored.inventory.rows))});
+            active = Object.assign({}, stored, {readOnly:!shipment.editable,rows:JSON.parse(JSON.stringify(draft && draft.rows ? draft.rows : stored.inventory.rows))});
             showDetail(); $('modal').hidden = false; $('close').focus();
         }
         function closeDetail() { $('modal').hidden = true; active = null; }
@@ -1016,7 +1068,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
                     saved++;
                 }
-                data = await request('list');
+                data = await request('list', {shipmentStatus:$('filter-shipment-status').value});
                 defaultQcDrafts();
                 message('Changes saved for ' + saved + ' shipment(s).');
             } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
@@ -1035,7 +1087,21 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         });
         document.addEventListener('click', event => { if (!event.target.closest('.filter-field')) hideChoices(); });
         $('refresh').onclick = () => load(true);
-        $('clear').onclick = () => { Object.keys(selected).forEach(name => { selected[name] = ''; $('filter-'+name).value = ''; }); hideChoices(); render(); };
+        $('filter-transit').onchange = render;
+        let loadedStatus = 'inTransit';
+        async function switchShipmentStatus() {
+            await load(false, loadedStatus);
+            loadedStatus = $('filter-shipment-status').value;
+        }
+        $('filter-shipment-status').onchange = switchShipmentStatus;
+        $('clear').onclick = () => {
+            Object.keys(selected).forEach(name => { selected[name] = ''; $('filter-'+name).value = ''; });
+            $('filter-transit').value = '';
+            hideChoices();
+            $('filter-shipment-status').value = '';
+            if (loadedStatus !== '') return switchShipmentStatus();
+            render();
+        };
         $('submit').onclick = submit;
         $('shipments').onchange = event => {
             if (event.target.dataset.header) {
