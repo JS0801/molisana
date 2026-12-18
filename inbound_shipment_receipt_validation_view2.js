@@ -297,7 +297,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     let label;
                     try { label = result.getText(column); } catch (_) { label = ''; }
                     const cell = {value: text(value), text: text(label || value)};
-                    if (!m.join && (['custrecord_port_eta','expectedshippingdate'].includes(m.name) || m.name === EMPTIED_FIELD.field) && value) {
+                    if (!m.join && (['custrecord_port_eta','expectedshippingdate'].includes(m.name) || SHIPMENT_FIELDS.some(config => config.date && config.field === m.name)) && value) {
                         cell.isoDate = isoDate(format.parse({value:text(value),type:format.Type.DATE}));
                     }
                     if (m.section === 'inventory') {
