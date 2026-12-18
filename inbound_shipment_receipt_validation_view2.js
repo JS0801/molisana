@@ -11,8 +11,8 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     // Active values verified in NetSuite custom lists 1625 and 1626.
     const DROPDOWN_OPTIONS = {
         containerType:[{id:'1',name:'Ambient'},{id:'2',name:'Temp Control'},{id:'3',name:'REEFER'}],
-        qcStatus:[{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},
-            {id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}]
+        qcStatus:[{id:'6',name:'Pending Image Check'},{id:'7',name:'Pending QC Review P&I'},{id:'2',name:'To Be Labelled'},
+            {id:'4',name:'QC Released'},{id:'5',name:'QC Deviated'}]
     };
     const SHIPMENT_FIELDS = [
         {field:'custrecord_mi_ibs_port_dest',key:'portDestination',original:'portDestinationOriginal',label:'Port Destination',options:[
@@ -365,7 +365,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     }
 
     function qcDefault(existing, issue) {
-        return text(existing) || (text(issue).trim().toLowerCase() === 'label' ? '2' : text(issue).trim() ? '3' : '');
+        return text(existing) || (text(issue).trim().toLowerCase() === 'label' ? '2' : '');
     }
 
     // Prepare popup data once, from the main search, before returning the page data.
@@ -870,7 +870,11 @@ const identity = row => JSON.stringify([
             if (!Number.isFinite(weeks) || weeks < 0) return '';
             return weeks === 0 ? '(This week)' : '(' + weeks + (weeks === 1 ? ' week)' : ' weeks)');
         }
-        const qcOptions = [{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},{id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}];
+        function qcChoices(value) {
+            const retired = {'1':'Release','3':'Pending QC Release'}[value];
+            return options(dropdownOptions.qcStatus, retired ? '' : value) +
+                (retired ? '<option selected disabled hidden value="' + escape(value) + '">' + escape(retired) + ' (inactive)</option>' : '');
+        }
         const openIssueOptions = [{id:'1',name:'Pricing'},{id:'2',name:'Quantity'},{id:'3',name:'Freight'},{id:'4',name:'New Item'}];
         const selected = {ibs:'',container:'',seal:'',eta:''};
         const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord158',eta:'expectedshippingdate'};
@@ -1207,7 +1211,7 @@ const identity = row => JSON.stringify([
                             }
                             if (c.name === 'custrecord_mi_qc_status') {
                                 return '<td><select aria-label="QC Status" disabled data-readonly="true">' +
-                                    options(dropdownOptions.qcStatus,l.qcOriginal) + '</select></td>';
+                                    qcChoices(l.qcInitial) + '</select></td>';
                             }
                             return '<td>' + cell(l.cells[c.key]) + '</td>';
                         }).join('') + '</tr>';
