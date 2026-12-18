@@ -6,6 +6,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 (search, record, runtime, url, file, log, format, crypto, encode) => {
     const TITLE = 'Inbound Shipment Receipt Validation';
     const TRANSIT_FIELD = 'custrecord_transit_status';
+    const VOYAGE_FIELD = 'custrecord_voyage_reference';
     const HEADER_EDITS = [
         {field:VOYAGE_FIELD,key:'voyage',original:'voyageOriginal',label:'Voyage Reference',maxLength:300},
         {field:'shipmentmemo',searchField:'memo',key:'memo',original:'memoOriginal',label:'Memo',maxLength:4000},
@@ -13,7 +14,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
         {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
     ];
-    const VOYAGE_FIELD = 'custrecord_voyage_reference';
     const SEAL_FIELD = 'custrecord158';
     const QC_FIELD = 'custrecord_mi_qc_status';
     const SHIPMENT_STATUSES = [
