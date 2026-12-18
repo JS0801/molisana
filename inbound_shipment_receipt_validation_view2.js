@@ -20,7 +20,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         {id:'toBeShipped',name:'To Be Shipped',allOnly:true},
         {id:'closed',name:'Closed',allOnly:true}
     ];
-    const PARAM = 'custscript_ibs_validation_search';
+    const SEARCH_ID = '4391';
     let lineMaps = new WeakMap();
     const EPSILON = 0.00000001;
     const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', SEAL_FIELD,
@@ -47,7 +47,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const anonymous = ['', '0', '-4', 'null', 'undefined'].includes(userId.trim());
         const external = externalUrl || anonymous;
         if (!external) return hasView2Access(context,userId) ? {userId,external:false} : null;
-        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_portal_secret'}));
+        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_ibs_view2_secret'}));
         const empid = text(p.empid), ts = text(p.ts), sig = text(p.sig);
         const age = Date.now() - Number(ts);
         let valid = !!secret && /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
@@ -148,8 +148,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 
     // Load the configured search; keep its existing filters and column labels.
     function readSearch(filters = {}) {
-        const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
-        if (!searchId) throw Error('Set the deployment parameter ' + PARAM + ' to your inbound shipment saved search ID.');
+        const searchId = SEARCH_ID;
         const saved = search.load({id: searchId});
         if (text(saved.searchType).toLowerCase() !== 'inboundshipment') throw Error('The configured search must be an Inbound Shipment search.');
         if (saved.columns.some(c => c.summary)) throw Error('Use a detail saved search without summary/group columns.');
@@ -428,8 +427,7 @@ function snapshot(state) {
     }
 
     function itemScope(shipmentId, itemId, poId, lineId) {
-        const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
-        if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
+        const searchId = SEARCH_ID;
         const saved = search.load({id: searchId});
         const inventoryColumns = saved.columns.filter(c => join(c) === 'inventorydetail').map(c => ({name:c.name,label:c.label || c.name}));
         const itemColumn = search.createColumn({name:'item'});
@@ -580,7 +578,7 @@ function itemRules(itemId) {
     }
 
     function currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) {
-        const saved = search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
+        const saved = search.load({id:SEARCH_ID});
         saved.columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid','id'].includes(c.name)));
         if (!saved.columns.some(c => !join(c) && c.name === 'inboundshipmentitemid')) saved.columns = saved.columns.concat(search.createColumn({name:'inboundshipmentitemid'}));
         const location = saved.columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
@@ -670,8 +668,7 @@ const identity = row => JSON.stringify([
         let transitChanged = false;
         const headerChanges = [];
         if (HEADER_EDITS.some(config => payload[config.key] !== undefined)) {
-            const searchId = runtime.getCurrentScript().getParameter({name:PARAM});
-            if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
+            const searchId = SEARCH_ID;
             const scope = search.load({id:searchId});
             scope.filters = scope.filters.concat(search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}));
             if (!scope.run().getRange({start:0,end:1}).length) throw Error('This shipment is no longer included in the configured search.');
