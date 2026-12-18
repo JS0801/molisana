@@ -1,0 +1,1243 @@
+/**
+ * @NApiVersion 2.1
+ * @NScriptType Suitelet
+ */
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
+(search, record, runtime, url, file, log, format, crypto, encode) => {
+    const TITLE = 'Inbound Shipment Receipt Validation | View 2';
+    const TRANSIT_FIELD = 'custrecord_transit_status';
+    const HEADER_EDITS = [
+        {field:TRANSIT_FIELD, key:'transitStatus', original:'transitOriginal', label:'Transit Status', ids:['','1','2','3','4']},
+        {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
+        {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
+    ];
+    const SEAL_FIELD = 'custrecord158';
+    const QC_FIELD = 'custrecord_mi_qc_status';
+    const SHIPMENT_STATUSES = [
+        {id:'inTransit',name:'In Transit'},
+        {id:'partiallyReceived',name:'Partially Received'},
+        {id:'received',name:'Received'},
+        {id:'toBeShipped',name:'To Be Shipped',allOnly:true},
+        {id:'closed',name:'Closed',allOnly:true}
+    ];
+    const PARAM = 'custscript_ibs_validation_search';
+    let lineMaps = new WeakMap();
+    const EPSILON = 0.00000001;
+    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', SEAL_FIELD,
+        'expectedshippingdate', 'custrecord_port_eta', 'vesselnumber', 'memo', 'custrecord_mi_container_type', 'custrecord_conatiner_images', 'custrecord_transit_status', 'custrecord_mi_assigned_lumper', 'custrecord_mi_drayage'];
+    const text = value => value == null ? '' : String(value);
+    const join = column => text(column.join).toLowerCase();
+    const esc = value => text(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const yes = value => value === true || value === 'T';
+    const number = value => Number(value || 0);
+
+
+    // Shared employee portal session. Validate before every page, list and save request.
+    const VIEW2_ACCESS_ID = '11';
+    const LOGIN_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo';
+    const TOKEN_TTL_MS = 30 * 60 * 1000;
+
+    function authenticate(context) {
+        const req = context.request;
+        const p = req.parameters || {};
+        const user = runtime.getCurrentUser();
+        const userId = text(user.id);
+        // Use the same employee entitlement for internal and portal requests.
+        const externalUrl = /\.extforms\.netsuite\.com(?:[/:?]|$)/i.test(text(req.url)) || !!p['ns-at'];
+        const anonymous = ['', '0', '-4', 'null', 'undefined'].includes(userId.trim());
+        const external = externalUrl || anonymous;
+        if (!external) return hasView2Access(context,userId) ? {userId,external:false} : null;
+        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_portal_secret'}));
+        const empid = text(p.empid), ts = text(p.ts), sig = text(p.sig);
+        const age = Date.now() - Number(ts);
+        let valid = !!secret && /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
+            Number.isSafeInteger(Number(ts)) && age >= 0 && age <= TOKEN_TTL_MS;
+        if (valid) {
+            const hash = crypto.createHash({algorithm:crypto.HashAlg.SHA256});
+            hash.update({input:empid + '|' + ts + '|' + secret});
+            valid = hash.digest({outputEncoding:encode.Encoding.HEX}) === sig;
+        }
+        if (!valid) {
+            denyAccess(context, 'Session expired or login required. Please log in again.', true);
+            return null;
+        }
+        if (!hasView2Access(context,empid)) return null;
+        return {userId:empid, external:true, ts, sig};
+    }
+
+    function hasView2Access(context, employeeId) {
+        if (!/^[1-9]\d*$/.test(employeeId)) {
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation | View 2.', false);
+            return false;
+        }
+        let employee;
+        try {
+            employee = search.lookupFields({type:search.Type.EMPLOYEE, id:employeeId,
+                columns:['isinactive', 'custentity_external_portal_access']});
+        } catch (_) {
+            denyAccess(context, 'Your employee portal access is unavailable.', false);
+            return false;
+        }
+        const access = employee.custentity_external_portal_access;
+        const ids = Array.isArray(access) ? access.map(v => text(v && v.value !== undefined ? v.value : v)) : text(access).split(',').map(v => v.trim());
+        if (yes(employee.isinactive) || !ids.includes(VIEW2_ACCESS_ID)) {
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation | View 2.', false);
+            return false;
+        }
+        return true;
+    }
+
+    function denyAccess(context, message, loginRequired) {
+        if (context.request.parameters.action) {
+            writeJson(context, {ok:false, error:message, code:loginRequired ? 'LOGIN_REQUIRED' : 'ACCESS_DENIED', loginUrl:LOGIN_URL});
+            return;
+        }
+        context.response.setHeader({name:'Cache-Control',value:'no-store'});
+        context.response.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Portal access</title></head><body><h2>' + esc(message) +
+            '</h2><p><a href="' + esc(LOGIN_URL) + '">Go to portal login</a></p>' +
+            (loginRequired ? '<script>window.location.replace(' + JSON.stringify(LOGIN_URL) + ');</script>' : '') + '</body></html>');
+    }
+
+    function sessionEndpoint(session) {
+        const script = runtime.getCurrentScript();
+        const endpoint = url.resolveScript({scriptId:script.id, deploymentId:script.deploymentId});
+        if (!session.external) return endpoint;
+        const externalUrl = text(script.getParameter({name:'custscript_ibs_view2_external_url'}));
+        if (!/^https:\/\/4975346\.extforms\.netsuite\.com\/app\/site\/hosting\/scriptlet\.nl\?/.test(externalUrl) ||
+            !externalUrl.includes('ns-at=') || /[?&]script=(3495|2110)(?:&|$)/.test(externalUrl)) {
+            throw Error('The View 2 portal URL is not configured.');
+        }
+        return externalUrl + '&empid=' + encodeURIComponent(session.userId) + '&ts=' + encodeURIComponent(session.ts) + '&sig=' + encodeURIComponent(session.sig);
+    }
+
+    function onRequest(context) {
+        const action = context.request.parameters.action || '';
+        const started = Date.now();
+        lineMaps = new WeakMap();
+        try {
+            const session = authenticate(context);
+            if (!session) return;
+            context.response.setHeader({name:'Cache-Control',value:'no-store'});
+            context.response.setHeader({name:'Referrer-Policy',value:'no-referrer'});
+            if (!action) {
+                context.response.write(buildPage(sessionEndpoint(session)));
+                return;
+            }
+            let result;
+            if (action === 'list') result = readSearch(context.request.parameters);
+            else if (action === 'save' && context.request.method === 'POST') {
+                const payload = JSON.parse(context.request.body || '{}');
+                validateView2Changes(payload);
+                result = saveDetails(payload, session.userId);
+            } else throw Error('Invalid request.');
+            writeJson(context, {ok: true, data: result});
+        } catch (error) {
+            log.error({title: 'IBS validation: ' + (action || 'page'), details: error});
+            if (action) writeJson(context, {ok: false, error: error.message || text(error)});
+            else context.response.write('<h2>' + esc(TITLE) + '</h2><p>' + esc(error.message) + '</p>');
+        } finally {
+            log.debug({title: 'IBS request timing', details: {action: action || 'page', milliseconds: Date.now() - started, remainingUsage: runtime.getCurrentScript().getRemainingUsage()}});
+        }
+    }
+
+    function writeJson(context, value) {
+        context.response.setHeader({name: 'Content-Type', value: 'application/json; charset=UTF-8'});
+        context.response.setHeader({name: 'Cache-Control', value: 'no-store'});
+        context.response.write(JSON.stringify(value));
+    }
+
+    // Load the configured search; keep its existing filters and column labels.
+    function readSearch(filters = {}) {
+        const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
+        if (!searchId) throw Error('Set the deployment parameter ' + PARAM + ' to your inbound shipment saved search ID.');
+        const saved = search.load({id: searchId});
+        if (text(saved.searchType).toLowerCase() !== 'inboundshipment') throw Error('The configured search must be an Inbound Shipment search.');
+        if (saved.columns.some(c => c.summary)) throw Error('Use a detail saved search without summary/group columns.');
+        const columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid', 'id'].includes(c.name)));
+        // Replace the legacy seal field in its existing column position.
+        const legacySealIndex = columns.findIndex(c => !join(c) && c.name === 'custrecord_seal_number_custom');
+        const actualSealIndex = columns.findIndex(c => !join(c) && c.name === SEAL_FIELD);
+        if (legacySealIndex >= 0 && actualSealIndex >= 0) columns.splice(legacySealIndex, 1);
+        else if (legacySealIndex >= 0) columns[legacySealIndex] = search.createColumn({name:SEAL_FIELD,label:'Seal Number'});
+        else if (actualSealIndex < 0) {
+            const containerIndex = columns.findIndex(c => !join(c) && c.name === 'custrecord157');
+            columns.splice(containerIndex < 0 ? columns.length : containerIndex + 1, 0,
+                search.createColumn({name:SEAL_FIELD,label:'Seal Number'}));
+        }
+        if (!columns.some(c => !join(c) && c.name === TRANSIT_FIELD)) columns.push(search.createColumn({name:TRANSIT_FIELD,label:'Transit Status'}));
+        HEADER_EDITS.forEach(config => {
+            if (!columns.some(c => !join(c) && c.name === config.field)) columns.push(search.createColumn({name:config.field,label:config.label}));
+        });
+        const baseId = columns.find(c => !join(c) && c.name === 'internalid');
+        const itemColumn = columns.find(c => !join(c) && c.name === 'item');
+        if (!baseId || !itemColumn) throw Error('The search needs Internal Id and Item columns.');
+        const lineColumn = columns.find(c => !join(c) && c.name === 'inboundshipmentitemid') || search.createColumn({name:'inboundshipmentitemid',label:'Items - Line Id'});
+        if (!columns.includes(lineColumn)) columns.push(lineColumn);
+        const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
+        const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
+        saved.columns = columns.concat([locationColumn, unitColumn].filter(c => !columns.includes(c)));
+        const shipmentStatus = filters.shipmentStatus === undefined ? 'inTransit' : text(filters.shipmentStatus);
+        if (shipmentStatus && !SHIPMENT_STATUSES.some(status => status.id === shipmentStatus)) {
+            throw Error('Invalid INBSHIP Status.');
+        }
+        const statusColumn = columns.find(c => !join(c) && c.name === 'status') || search.createColumn({name:'status'});
+        if (!saved.columns.includes(statusColumn)) saved.columns = saved.columns.concat(statusColumn);
+        const extra = shipmentStatus ? [search.createFilter({
+            name:'status', operator:search.Operator.ANYOF, values:shipmentStatus
+        })] : [];
+        [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', SEAL_FIELD]].forEach(([key, field]) => {
+            if (text(filters[key]).trim()) extra.push(search.createFilter({name: 'formulatext', formula: '{' + field + '}', operator: search.Operator.CONTAINS, values: text(filters[key]).trim()}));
+        });
+        if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
+        // Override the status criterion for this list request only.
+        saved.filters = saved.filters.filter(c => c.join || c.name !== 'status').concat(extra);
+        const visible = columns.filter(c => (join(c) || c.name !== 'vesselnumber') && c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
+        const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: !join(c) && c.name === SEAL_FIELD ? 'Seal Number' : c.label || c.name,
+            section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
+        const groups = new Map();
+        const inventoryStates = new Map();
+        const images = {};
+        const links = {};
+        log.debug({title: 'IBS item identity column', details: {name: lineColumn.name, join: lineColumn.join}});
+        const pages = saved.runPaged({pageSize: 1000});
+        pages.pageRanges.forEach(page => {
+            if (runtime.getCurrentScript().getRemainingUsage() < 120) throw Error('The configured saved search returns too many results. Narrow its criteria and refresh.');
+            pages.fetch({index: page.index}).data.forEach(result => {
+                const shipmentId = text(result.getValue(baseId));
+                const itemId = text(result.getValue(itemColumn));
+                const lineId = validId(result.getValue(lineColumn));
+                if (!itemId) throw Error('The search returned an empty Item value.');
+                if (!groups.has(shipmentId)) {
+                    const rawStatus = text(result.getValue(statusColumn));
+                    let statusLabel = '';
+                    if (!shipmentStatus) {
+                        try { statusLabel = text(result.getText(statusColumn)); } catch (_) {}
+                    }
+                    const editable = shipmentStatus === 'inTransit' || (!shipmentStatus &&
+                        [rawStatus, statusLabel].some(value => value.replace(/\s+/g, '').toLowerCase() === 'intransit'));
+                    groups.set(shipmentId, {id:shipmentId, editable, cells:{}, lines:new Map()});
+                }
+                const shipment = groups.get(shipmentId);
+                if (!shipment.lines.has(lineId)) shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
+                const line = shipment.lines.get(lineId);
+                const get = (name, joined) => {
+                    const column = columns.find(c => c.name === name && join(c) === (joined || ''));
+                    return column ? result.getValue(column) : '';
+                };
+                line.poId = text(get('purchaseorder'));
+                const qcColumn = columns.find(c => c.name === QC_FIELD);
+                const issueColumn = columns.find(c => c.name === 'custrecord_mi_open_issue');
+                line.openIssueOriginal = text(issueColumn ? result.getValue(issueColumn) : '');
+                line.qcOriginal = text(qcColumn ? result.getValue(qcColumn) : '');
+                const issue = text(issueColumn ? result.getText(issueColumn) || result.getValue(issueColumn) : '').trim();
+                line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue) : '';
+                line.qcEnabled = !!qcColumn;
+                const inventoryKey = shipmentId + ':' + lineId;
+                if (!inventoryStates.has(inventoryKey)) inventoryStates.set(inventoryKey, {expected:number(get('quantityexpected')), received:number(get('quantityreceived')),
+                    locationId:text(result.getValue(locationColumn)), location:text(result.getText(locationColumn) || ''),
+                    unit:text(result.getValue(unitColumn)), inventory:{id:text(get('internalid','inventorydetail')),rows:[]}});
+                line.stored = inventoryStates.get(inventoryKey);
+                const qty = get('quantity','inventorydetail');
+                if (qty !== '' && qty != null && Number(qty) !== 0) {
+                    const lotColumn = columns.find(c => c.name === 'inventorynumber' && join(c) === 'inventorydetail');
+                    const expiry = get('expirationdate','inventorydetail');
+                    const row = {number:text(lotColumn ? result.getText(lotColumn) || result.getValue(lotColumn) : ''),
+                        status:text(get('status','inventorydetail')),
+                        expiry:expiry ? isoDate(format.parse({value:text(expiry),type:format.Type.DATE})) : '', quantity:Number(qty)};
+                    if (!line.stored.inventory.rows.some(r => JSON.stringify(r) === JSON.stringify(row))) line.stored.inventory.rows.push(row);
+                }
+                visible.forEach((column, i) => {
+                    const m = meta[i];
+                    const value = result.getValue(column);
+                    let label;
+                    try { label = result.getText(column); } catch (_) { label = ''; }
+                    const cell = {value: text(value), text: text(label || value)};
+                    if (!m.join && ['custrecord_port_eta','expectedshippingdate'].includes(m.name) && value) {
+                        cell.isoDate = isoDate(format.parse({value:text(value),type:format.Type.DATE}));
+                    }
+                    if (m.section === 'inventory') {
+                        if (m.name === 'internalid' && value) line.hasDetail = true;
+                        return;
+                    }
+                    const cells = m.section === 'header' ? shipment.cells : line.cells;
+                    if (!cells[m.key]) cells[m.key] = [];
+                    if (cells[m.key].some(c => c.value === cell.value)) return;
+                    let type = '';
+                    if (!m.join && ['internalid', 'shipmentnumber'].includes(m.name)) type = 'inboundshipment';
+                    if (!m.join && m.name === 'item') type = 'inventoryitem';
+                    if (!m.join && m.name === 'vendor') type = 'vendor';
+                    if (m.join === 'itemreceipt') type = 'itemreceipt';
+                    if (type) {
+                        let id = value;
+                        if (type === 'inboundshipment') id = shipmentId;
+                        if (type === 'itemreceipt') {
+                            const idColumn = columns.find(c => join(c) === 'itemreceipt' && c.name === 'internalid');
+                            id = idColumn ? result.getValue(idColumn) : '';
+                        }
+                        if (id) {
+                            const linkKey = type + ':' + id;
+                            if (!links[linkKey]) links[linkKey] = url.resolveRecord({recordType: type, recordId: id, isEditMode: false});
+                            cell.url = links[linkKey];
+                        }
+                    }
+                    if (['custrecord_conatiner_images', 'custitem_atlas_item_image'].includes(m.name)) {
+                        const imageKey = text(value || label);
+                        if (!(imageKey in images)) images[imageKey] = imageUrl(value, label);
+                        cell.image = images[imageKey];
+                        cell.isImage = true;
+                    }
+                    cells[m.key].push(cell);
+                });
+            });
+        });
+        const shipments = Array.from(groups.values()).map(s => Object.assign({}, s, {lines: Array.from(s.lines.values())}));
+        addPalletTotals(shipments, meta);
+        preloadDetails(shipments, meta);
+        log.debug({title: 'IBS search loaded', details: {searchId, resultRows: pages.count, shipments: shipments.length}});
+        return {columns: meta, shipments, locations: options('location', [['isinactive','is','F']], 'name')};
+    }
+
+    // Count each shipment item state once; joined search rows can repeat its pallet quantity.
+    function addPalletTotals(shipments, columns) {
+        const palletColumn = columns.find(c => c.section === 'item' &&
+            text(c.label).trim().replace(/\s+/g, ' ').toLowerCase() === 'qty pallets expected');
+        const memoIndex = columns.findIndex(c => c.section === 'header' && !c.join && c.name === 'memo');
+        columns.splice(memoIndex >= 0 ? memoIndex : columns.length, 0,
+            {key:'totalPallets',name:'totalPallets',join:'',label:'Total Pallets',section:'header'});
+        shipments.forEach(shipment => {
+            const seen = new Set();
+            let total = 0;
+            shipment.lines.forEach(line => {
+                if (!palletColumn || seen.has(line.stored)) return;
+                seen.add(line.stored);
+                const cell = (line.cells[palletColumn.key] || [])[0];
+                const value = Number(text(cell && cell.value).replace(/,/g, '').trim());
+                if (Number.isFinite(value)) total += value;
+            });
+            const value = palletColumn ? text(Number(total.toFixed(8))) : '';
+            shipment.cells.totalPallets = [{value, text:palletColumn ? value : 'Unavailable'}];
+        });
+    }
+
+    function qcDefault(existing, issue) {
+        return text(existing) || (text(issue).trim().toLowerCase() === 'label' ? '2' : text(issue).trim() ? '3' : '');
+    }
+
+    // Prepare popup data once, from the main search, before returning the page data.
+    function preloadDetails(shipments, columns) {
+        const rulesByItem = {}, unitsByItem = {}, binsByLocation = {};
+        let statuses;
+        const readOnlyRules = {lot:false,serial:false,bins:false,statuses:runtime.isFeatureInEffect({feature:'INVENTORYSTATUS'})};
+        const itemColumn = columns.find(c => !c.join && c.name === 'item');
+        shipments.forEach(shipment => shipment.lines.forEach(line => {
+            const state = line.stored;
+            const canEdit = shipment.editable;
+            if (canEdit && !rulesByItem[line.itemId]) rulesByItem[line.itemId] = itemRules(line.itemId);
+            const rules = canEdit ? rulesByItem[line.itemId] : readOnlyRules;
+            const unitKey = line.itemId + ':' + state.unit;
+            if (canEdit && !unitsByItem[unitKey]) unitsByItem[unitKey] = unitInfo(line.itemId, state.unit);
+            const units = canEdit ? unitsByItem[unitKey] : {rate:1,name:'shipment units'};
+            if (rules.bins && state.locationId && !binsByLocation[state.locationId]) {
+                binsByLocation[state.locationId] = options('bin', [['location','anyof',state.locationId], 'AND', ['inactive','is','F']], 'binnumber');
+            }
+            if (rules.statuses && !statuses) statuses = options('inventorystatus', [['isinactive','is','F']], 'name');
+            const expected = state.expected * units.rate, received = state.received * units.rate;
+            line.detail = Object.assign({}, state, {shipmentId:shipment.id,lineId:line.id,itemId:line.itemId,poId:line.poId,expected,received,units,rules,
+                bins:binsByLocation[state.locationId] || [],statuses:rules.statuses ? statuses : [],
+                item:line.cells[itemColumn.key][0].text,max:Math.max(0,expected-received),
+                columns:columns.filter(c => c.section === 'inventory'),snapshot:snapshot(state)});
+            delete line.stored;
+        }));
+    }
+
+function snapshot(state) {
+    const rows = state.inventory.rows.map(r => JSON.stringify({
+        number: text(r.number),
+        status: text(r.status),
+        expiry: text(r.expiry),
+        quantity: Number(r.quantity)
+    })).sort();
+
+    return JSON.stringify({
+        expected: state.expected,
+        received: state.received,
+        locationId: state.locationId,
+        rows
+    });
+}
+
+    // function imageUrl(value, label) {
+    //     for (const candidate of [value, label]) {
+    //         let source = text(candidate).trim().replace(/&amp;/gi, '&');
+    //         if (!source) continue;
+    //         const attribute = source.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
+    //         if (attribute) source = attribute[1];
+    //         const mediaId = source.match(/[?&]id=(\d+)/i);
+    //         const fileId = /^\d+$/.test(source) ? source : (mediaId ? mediaId[1] : '');
+    //         if (fileId) {
+    //             try { return file.load({id: fileId}).url; }
+    //             catch (error) { log.debug({title: 'Image file lookup failed', details: {fileId, message: error.message}}); }
+    //         }
+    //         if (/^(https?:\/\/|\/(?!\/))/i.test(source) && !/[<>"'\r\n]/.test(source)) return source;
+    //     }
+    //     return '';
+    // }
+
+  function imageUrl(value, label) {
+    for (const candidate of [value, label]) {
+        let source = text(candidate).trim().replace(/&amp;/gi, '&');
+        if (!source) continue;
+
+        // Extract the URL if the search returns an HTML image or link.
+        const attribute = source.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
+        if (attribute) source = attribute[1];
+
+        // Use the URL directly, without loading the file.
+        if (/^(https?:\/\/|\/(?!\/))/i.test(source) &&
+            !/[<>"'\r\n]/.test(source)) {
+            return source;
+        }
+    }
+
+    return '';
+}
+
+    function validId(value) {
+        if (!/^\d+$/.test(text(value))) throw Error('Invalid record or line ID.');
+        return text(value);
+    }
+
+    // Search inboundshipmentitemid corresponds to items.id, not the item or PO line key.
+    function findLine(shipment, lineId, inventoryId, poId) {
+        if (!lineMaps.has(shipment)) {
+            const map = new Map();
+            for (let line = 0; line < shipment.getLineCount({sublistId:'items'}); line++) {
+                const id = text(shipment.getSublistValue({sublistId:'items',fieldId:'id',line}));
+                if (!id) continue;
+                if (map.has(id)) throw Error('Duplicate inbound shipment line ID. Refresh the page.');
+                map.set(id, line);
+            }
+            lineMaps.set(shipment, map);
+        }
+        const index = lineMaps.get(shipment).get(text(lineId));
+        if (index === undefined) throw Error('The line is no longer on this shipment. Refresh the page.');
+        if (poId && text(shipment.getSublistValue({sublistId:'items',fieldId:'purchaseorder',line:index})) !== text(poId)) {
+            throw Error('The shipment line PO changed. Refresh the page.');
+        }
+        return index;
+    }
+
+    function itemScope(shipmentId, itemId, poId, lineId) {
+        const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
+        if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
+        const saved = search.load({id: searchId});
+        const inventoryColumns = saved.columns.filter(c => join(c) === 'inventorydetail').map(c => ({name:c.name,label:c.label || c.name}));
+        const itemColumn = search.createColumn({name:'item'});
+        const lineColumn = search.createColumn({name:'inboundshipmentitemid'});
+        saved.columns = [itemColumn, lineColumn];
+        saved.filters = saved.filters.concat([
+            search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}),
+            search.createFilter({name:'item',operator:search.Operator.ANYOF,values:itemId})]);
+        if (poId) saved.filters = saved.filters.concat(search.createFilter({name:'purchaseorder',operator:search.Operator.ANYOF,values:poId}));
+        let match;
+        const pages = saved.runPaged({pageSize:1000});
+        for (const page of pages.pageRanges) {
+            match = pages.fetch({index:page.index}).data.find(row => text(row.getValue(lineColumn)) === lineId);
+            if (match) break;
+        }
+        if (!match) throw Error('This shipment line is no longer included in the configured search.');
+        return {item:text(match.getText(itemColumn) || match.getValue(itemColumn)), columns:inventoryColumns};
+    }
+
+    function isoDate(value) {
+        if (!value) return '';
+        if (!(value instanceof Date) || isNaN(value.getTime())) throw Error('Unexpected inventory expiration date.');
+        return value.getFullYear() + '-' + String(value.getMonth() + 1).padStart(2, '0') + '-' + String(value.getDate()).padStart(2, '0');
+    }
+
+    function parseDate(value) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error('Enter a valid expiration date.');
+        const parts = value.split('-').map(Number);
+        const date = new Date(parts[0], parts[1] - 1, parts[2]);
+        if (isoDate(date) !== value) throw Error('Enter a valid expiration date.');
+        return date;
+    }
+
+    function readAssignments(shipment, line) {
+        if (!shipment.hasSublistSubrecord({sublistId: 'items', fieldId: 'inventorydetail', line})) return {id: '', rows: []};
+        const detail = shipment.getSublistSubrecord({sublistId: 'items', fieldId: 'inventorydetail', line});
+        const fields = detail.getSublistFields({sublistId: 'inventoryassignment'});
+        const rows = [];
+        for (let index = 0; index < detail.getLineCount({sublistId: 'inventoryassignment'}); index++) {
+            const value = field => fields.includes(field) ? detail.getSublistValue({sublistId: 'inventoryassignment', fieldId: field, line: index}) : '';
+            const label = field => {
+                if (!fields.includes(field)) return '';
+                return text(detail.getSublistText({sublistId: 'inventoryassignment', fieldId: field, line: index}));
+            };
+            rows.push({number: text(label('receiptinventorynumber') || label('issueinventorynumber') || value('receiptinventorynumber')),
+                status: text(value('inventorystatus')),
+                expiry: isoDate(value('expirationdate')), quantity: number(value('quantity'))});
+        }
+        return {id: text(shipment.getSublistValue({sublistId: 'items', fieldId: 'inventorydetail', line})), rows};
+    }
+
+    function lineState(shipment, line) {
+        const value = fieldId => shipment.getSublistValue({sublistId: 'items', fieldId, line});
+        return {expected: number(value('quantityexpected')), received: number(value('quantityreceived')),
+            locationId: text(value('receivinglocation')), unit: text(value('unit')),
+            purchaseOrder: text(value('purchaseorder')), shipmentItem: text(value('shipmentitem')),
+            inventory: readAssignments(shipment, line)};
+    }
+
+    function options(type, filters, nameField) {
+        const values = [];
+        const list = search.create({type, filters, columns: ['internalid', nameField]}).runPaged({pageSize: 1000});
+        list.pageRanges.forEach(p => list.fetch({index: p.index}).data.forEach(r => values.push({id: text(r.getValue('internalid')), name: text(r.getValue(nameField))})));
+        return values;
+    }
+
+function itemRules(itemId) {
+    const item = search.lookupFields({
+        type: search.Type.ITEM,
+        id: itemId,
+        columns: ['islotitem', 'isserialitem']
+    });
+    return {
+        lot: yes(item.islotitem),
+        serial: yes(item.isserialitem),
+        bins: false,
+        statuses: runtime.isFeatureInEffect({feature: 'INVENTORYSTATUS'})
+    };
+}
+
+    function unitInfo(itemId, unitId) {
+        if (!runtime.isFeatureInEffect({feature: 'MULTIPLEUNITS'}) || !unitId) return {rate: 1, name: ''};
+        const item = search.lookupFields({type: search.Type.ITEM, id: itemId, columns: ['unitstype']});
+        const typeId = item.unitstype && item.unitstype[0] && item.unitstype[0].value;
+        if (!typeId) throw Error('Cannot resolve the item units type.');
+        const units = record.load({type: 'unitstype', id: typeId});
+        let rate = 0, name = '';
+        for (let line = 0; line < units.getLineCount({sublistId: 'uom'}); line++) {
+            const get = fieldId => units.getSublistValue({sublistId: 'uom', fieldId, line});
+            if (text(get('internalid')) === unitId) rate = Number(get('conversionrate'));
+            if (yes(get('baseunit'))) name = text(get('unitname'));
+        }
+        if (!Number.isFinite(rate) || rate <= 0) throw Error('Cannot resolve the shipment line unit conversion.');
+        return {rate, name};
+    }
+
+    function getDetail(params, loadedShipment) {
+        const shipmentId = validId(params.shipmentId);
+        const lineId = validId(params.lineId);
+        const itemId = validId(params.itemId);
+        const scope = itemScope(shipmentId, itemId, params.poId, lineId);
+        const shipment = loadedShipment || record.load({type: 'inboundshipment', id: shipmentId});
+        const index = findLine(shipment, lineId, params.inventoryId, params.poId);
+        const state = lineState(shipment, index);
+        const rules = itemRules(itemId);
+        const units = unitInfo(itemId, state.unit);
+        const expected = state.expected * units.rate, received = state.received * units.rate;
+        const bins = rules.bins && state.locationId ? options('bin', [['location','anyof',state.locationId], 'AND', ['inactive','is','F']], 'binnumber') : [];
+        const statuses = rules.statuses ? options('inventorystatus', [['isinactive','is','F']], 'name') : [];
+        return Object.assign({}, state, {shipmentId, lineId, expected, received, units, rules, bins, statuses, snapshot: snapshot(state),
+            location: state.locationId
+    ? text(search.lookupFields({
+        type: 'location',
+        id: state.locationId,
+        columns: ['name']
+    }).name)
+    : '',
+            item: scope.item,
+            max: Math.max(0, expected - received), columns: scope.columns});
+    }
+
+    // Recheck current quantities and assignments before saving the IBS record.
+    function validateRows(rows, detail) {
+        if (!Array.isArray(rows)) throw Error('Invalid inventory detail rows.');
+        let total = 0;
+        const serials = new Set();
+        rows.forEach((row, index) => {
+            const prefix = 'Row ' + (index + 1) + ': ';
+            row.quantity = Number(row.quantity);
+            row.number = text(row.number).trim();
+            if (!Number.isFinite(row.quantity) || row.quantity <= 0) throw Error(prefix + 'quantity must be greater than zero.');
+            if ((detail.rules.lot || detail.rules.serial) && !row.number) throw Error(prefix + 'enter a lot/serial number.');
+            if (detail.rules.serial) {
+                if (row.quantity !== 1) throw Error(prefix + 'serial quantity must be 1.');
+                if (serials.has(row.number.toLowerCase())) throw Error(prefix + 'duplicate serial number.');
+                serials.add(row.number.toLowerCase());
+            }
+            
+            if (row.status && !detail.statuses.some(s => s.id === text(row.status))) throw Error(prefix + 'select an active inventory status.');
+            
+            if (detail.rules.statuses && !row.status) throw Error(prefix + 'select a status.');
+            if (row.expiry && !detail.rules.lot) throw Error(prefix + 'expiration dates apply to lot items.');
+            if (row.expiry) parseDate(row.expiry);
+            total += row.quantity;
+        });
+        if (total - detail.max > EPSILON) throw Error('Inventory detail total ' + total + ' exceeds Qty Expected minus Qty Received (' + detail.max + ').');
+        return total;
+    }
+
+    function currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) {
+        const saved = search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
+        saved.columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid','id'].includes(c.name)));
+        if (!saved.columns.some(c => !join(c) && c.name === 'inboundshipmentitemid')) saved.columns = saved.columns.concat(search.createColumn({name:'inboundshipmentitemid'}));
+        const location = saved.columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
+        if (!saved.columns.includes(location)) saved.columns = saved.columns.concat(location);
+        saved.filters = saved.filters.concat([
+            search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}),
+            search.createFilter({name:'purchaseorder',operator:search.Operator.ANYOF,values:poId}),
+            search.createFilter({name:'item',operator:search.Operator.ANYOF,values:itemId})]);
+        const results = saved.run();
+        let state;
+        for (let start = 0; ; start += 1000) {
+            const batch = results.getRange({start,end:start+1000});
+            batch.forEach(result => {
+                const get = (name, joined) => {
+                    const column = saved.columns.find(c => c.name === name && join(c) === (joined || ''));
+                    return column ? result.getValue(column) : '';
+                };
+                if (text(get('inboundshipmentitemid')) !== lineId || text(get('internalid','inventorydetail')) !== inventoryId) return;
+                if (!state) state = {expected:number(get('quantityexpected')),received:number(get('quantityreceived')),
+                    locationId:text(result.getValue(location)),inventory:{rows:[]}};
+                const qty = get('quantity','inventorydetail');
+                if (qty === '' || qty == null || Number(qty) === 0) return;
+                const lotColumn = saved.columns.find(c => c.name === 'inventorynumber' && join(c) === 'inventorydetail');
+                const expiry = get('expirationdate','inventorydetail');
+                const row = {number:text(lotColumn ? result.getText(lotColumn) || result.getValue(lotColumn) : ''),
+                    bin:text(get('binnumber','inventorydetail')),status:text(get('status','inventorydetail')),
+                    expiry:expiry ? isoDate(format.parse({value:text(expiry),type:format.Type.DATE})) : '',quantity:Number(qty)};
+                if (!state.inventory.rows.some(r => JSON.stringify(r) === JSON.stringify(row))) state.inventory.rows.push(row);
+            });
+            if (batch.length < 1000) break;
+        }
+        if (!state) throw Error('The shipment item or inventory detail changed. Refresh the page before submitting.');
+        return snapshot(state);
+    }
+
+    function writeAssignments(shipment, index, rows, detail) {
+        if (!rows.length) {
+            if (shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index})) {
+                shipment.removeSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
+            }
+            return;
+        }
+const identity = row => JSON.stringify([
+    text(row.number),
+    text(row.status),
+    text(row.expiry)
+]);
+        const pending = rows.slice();
+        const retained = [];
+        const removed = [];
+        detail.inventory.rows.forEach((old, line) => {
+            const match = pending.findIndex(row => identity(row) === identity(old));
+            if (match < 0) removed.push(line);
+            else retained.push({old,row:pending.splice(match,1)[0]});
+        });
+        const subrecord = shipment.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
+        removed.reverse().forEach(line => subrecord.removeLine({sublistId:'inventoryassignment',line}));
+        retained.forEach(({old,row}, line) => {
+            if (Number(old.quantity) !== Number(row.quantity)) subrecord.setSublistValue({sublistId:'inventoryassignment',fieldId:'quantity',line,value:Number(row.quantity)});
+        });
+        pending.forEach((row, offset) => {
+            const line = retained.length + offset;
+            const set = (fieldId,value) => subrecord.setSublistValue({sublistId:'inventoryassignment',fieldId,line,value});
+            if (detail.rules.lot || detail.rules.serial) set('receiptinventorynumber',row.number);
+            if (row.expiry) set('expirationdate',parseDate(row.expiry));
+            
+            if (detail.rules.statuses) set('inventorystatus',Number(row.status));
+            set('quantity',Number(row.quantity));
+        });
+    }
+
+    function validateView2Changes(payload) {
+        const headerKeys = ['shipmentId','lines','lumper','lumperOriginal','drayage','drayageOriginal'];
+        const lineKeys = ['shipmentId','lineId','itemId','poId','inventoryId','locationId','locationOriginal'];
+        if (!payload || typeof payload !== 'object' || !Array.isArray(payload.lines) ||
+            Object.keys(payload).some(key => !headerKeys.includes(key)) ||
+            payload.lines.some(line => !line || typeof line !== 'object' ||
+                Object.keys(line).some(key => !lineKeys.includes(key)) || line.locationId === undefined)) {
+            throw Error('View 2 can only update Assigned Lumper, Assigned Drayage, and Receiving Location.');
+        }
+    }
+
+    function saveDetails(payload, actorId) {
+        const shipmentId = validId(payload.shipmentId);
+        if (!Array.isArray(payload.lines) || (!payload.lines.length && !HEADER_EDITS.some(config => payload[config.key] !== undefined))) throw Error('No changes to submit.');
+        const shipment = record.load({type: 'inboundshipment', id: shipmentId, isDynamic: false});
+        let transitChanged = false;
+        const headerChanges = [];
+        if (HEADER_EDITS.some(config => payload[config.key] !== undefined)) {
+            const searchId = runtime.getCurrentScript().getParameter({name:PARAM});
+            if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
+            const scope = search.load({id:searchId});
+            scope.filters = scope.filters.concat(search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}));
+            if (!scope.run().getRange({start:0,end:1}).length) throw Error('This shipment is no longer included in the configured search.');
+            HEADER_EDITS.forEach(config => {
+                if (payload[config.key] === undefined) return;
+                const desired = text(payload[config.key]);
+                if (!config.ids.includes(desired)) throw Error('Invalid ' + config.label + '.');
+                const current = text(shipment.getValue({fieldId:config.field}));
+                if (current !== desired) {
+                    if (current !== text(payload[config.original])) throw Error(config.label + ' changed in NetSuite. Refresh the page before submitting.');
+                    shipment.setValue({fieldId:config.field,value:desired});
+                    headerChanges.push(config.field);
+                    if (config.field === TRANSIT_FIELD) transitChanged = true;
+                }
+            });
+        }
+        const changed = new Set();
+        const seen = new Set();
+        for (const change of payload.lines) {
+            if (runtime.getCurrentScript().getRemainingUsage() < 180) throw Error('Too many edited lines in one submission. Submit fewer lines at a time. No changes were saved for this shipment.');
+            const lineId = validId(change.lineId);
+            const itemId = validId(change.itemId);
+            const inventoryId = text(change.inventoryId);
+            const poId = validId(change.poId);
+            const index = findLine(shipment, lineId, inventoryId, poId);
+            if (seen.has(index)) throw Error('The same IBS line was edited through multiple search rows. Submit changes from one row for that IBS line.');
+            seen.add(index);
+            if (change.openIssue !== undefined) {
+                itemScope(shipmentId, itemId, poId, lineId);
+                const desired = text(change.openIssue);
+                if (!['','1','2','3','4'].includes(desired)) throw Error('Invalid Open Issue.');
+                const current = text(shipment.getSublistValue({sublistId:'items',fieldId:'custrecord_mi_open_issue',line:index}));
+                if (current !== desired) {
+                    if (current !== text(change.openIssueOriginal)) throw Error('Open Issue changed in NetSuite. Refresh the page before submitting.');
+                    shipment.setSublistValue({sublistId:'items',fieldId:'custrecord_mi_open_issue',line:index,value:desired});
+                    changed.add(index);
+                }
+            }
+            if (change.qcStatus !== undefined) {
+                itemScope(shipmentId, itemId, poId, lineId);
+                const desired = text(change.qcStatus);
+                if (!['','1','2','3','4','5'].includes(desired)) throw Error('Invalid QC Status.');
+                const current = text(shipment.getSublistValue({sublistId:'items',fieldId:QC_FIELD,line:index}));
+                if (current !== desired) {
+                    if (current !== text(change.qcOriginal)) throw Error('QC Status changed in NetSuite. Refresh the page before submitting.');
+                    shipment.setSublistValue({sublistId:'items',fieldId:QC_FIELD,line:index,value:desired});
+                    changed.add(index);
+                    log.debug({title:'IBS QC Status changed',details:{shipmentId,itemId,lineId,previous:current,status:desired}});
+                }
+            }
+            if (change.locationId !== undefined) {
+                itemScope(shipmentId, itemId, poId, lineId);
+                const desiredLocation = text(validId(change.locationId));
+                const currentLocation = text(shipment.getSublistValue({sublistId:'items',fieldId:'receivinglocation',line:index}));
+                if (currentLocation !== desiredLocation) {
+                    if (currentLocation !== text(change.locationOriginal)) throw Error('Receiving Location changed in NetSuite. Refresh before submitting.');
+                    const availableLocation = search.create({type:'location',filters:[['internalid','anyof',desiredLocation],'AND',['isinactive','is','F']],columns:['internalid']}).run().getRange({start:0,end:1});
+                    if (!availableLocation.length) throw Error('Select an active receiving location.');
+                    const detail = getDetail({shipmentId,lineId,itemId,inventoryId,poId}, shipment);
+                    const rowsToValidate = change.rows !== undefined ? change.rows : detail.inventory.rows;
+                    detail.bins = detail.rules.bins ? options('bin', [['location','anyof',desiredLocation],'AND',['inactive','is','F']], 'binnumber') : [];
+                    validateRows(rowsToValidate, detail);
+                    shipment.setSublistValue({sublistId:'items',fieldId:'receivinglocation',line:index,value:Number(desiredLocation)});
+                    changed.add(index);
+                }
+            }
+            if (change.rows === undefined) continue;
+            const detail = getDetail({shipmentId, lineId, itemId, inventoryId, poId}, shipment);
+            if (currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) !== change.snapshot) {
+                throw Error('Shipment quantities or inventory details changed for ' + detail.item + '. Refresh the page before submitting.');
+            }
+            const total = validateRows(change.rows, detail);
+            changed.add(index);
+            try {
+                writeAssignments(shipment, index, change.rows, detail);
+            } catch (error) {
+                log.error({title:'IBS assignment update failed',details:{shipmentId,poId,itemId,lineId,line:index,before:detail.inventory.rows.length,after:change.rows.length,error:error.message}});
+                throw error;
+            }
+            log.debug({title: 'IBS line validated', details: {shipmentId, lineId, before:detail.inventory.rows.length, rows: change.rows.length, total, maximum: detail.max}});
+        }
+        if (!changed.size && !headerChanges.length) return {id:shipmentId,lines:0};
+        const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
+        log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
+        return {id, lines: changed.size, transitChanged, headerChanges};
+    }
+
+    function buildPage(endpoint) {
+        return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + TITLE + '</title><style>' + styles() + '</style></head><body>' +
+            '<main><header><div><h1>' + TITLE + '</h1><p>Review shipments and validate inventory details</p></div><div><button id="refresh">Refresh</button> <button id="submit" class="primary" disabled>Submit</button></div></header>' +
+            '<section class="metrics"><div><b id="shipCount">0</b>Shipments</div><div><b id="lineCount">0</b>Item Lines</div><div><b id="editCount">0</b>Pending Changes</div></section>' +
+            '<form id="filters">' + [['ibs','Shipment Number'],['container','Container Number'],['seal','Seal Number'],['eta','ETA Week Number']].map(([name,label]) =>
+                '<div class="filter-field"><label for="filter-' + name + '">' + label + '</label><input id="filter-' + name + '" name="' + name + '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="choices-' + name + '" placeholder="Type to search"><div id="choices-' + name + '" class="filter-choices" hidden></div></div>').join('') +
+                '<div class="filter-field"><label for="filter-transit">Transit Status</label><select id="filter-transit"><option value="">All</option><option value="1">Ocean</option><option value="2">Port</option><option value="3">Terminal</option><option value="4">Yard</option></select></div>' +
+                '<div class="filter-field"><label for="filter-shipment-status">INBSHIP Status</label><select id="filter-shipment-status"><option value="">All</option>' +
+                SHIPMENT_STATUSES.filter(status => !status.allOnly).map(status => '<option value="' + status.id + '"' + (status.id === 'inTransit' ? ' selected' : '') + '>' + status.name + '</option>').join('') +
+                '</select></div><button type="button" id="clear">Clear</button></form>' +
+            '<div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
+            '<div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="Inventory Detail" hidden><div class="dialog"><div class="dialog-head"><strong>Inventory Detail</strong><button id="close">×</button></div><div id="detailBody" class="dialog-body"></div><div class="dialog-actions"><button id="cancel">Cancel</button><button id="ok" class="primary">OK</button></div></div></div>' +
+            '<div id="imageModal" class="modal" role="dialog" aria-modal="true" aria-label="Image preview" hidden><div class="image-dialog"><button id="closeImage">Close</button><img id="largeImage" alt="Full size image"></div></div>' +
+            '<script>(' + client.toString() + ')(' + JSON.stringify(endpoint).replace(/</g, '\\u003c') + ',' + JSON.stringify(SHIPMENT_STATUSES.map(status => status.id)) + ');</script></body></html>';
+    }
+
+    function styles() {
+        return `.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+    }
+
+    function client(endpoint, shipmentStatuses) {
+        const $ = id => document.getElementById(id);
+        const escape = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const transitOptions = [{id:'1',name:'Ocean'},{id:'2',name:'Port'},{id:'3',name:'Terminal'},{id:'4',name:'Yard'}];
+        const headerEdits = [
+            {field:'custrecord_transit_status',key:'transitStatus',original:'transitOriginal',label:'Transit Status',options:transitOptions},
+            {field:'custrecord_mi_assigned_lumper',key:'lumper',original:'lumperOriginal',label:'Assigned Lumper',options:[{id:'1',name:'Cole'},{id:'2',name:'Midas'}]},
+            {field:'custrecord_mi_drayage',key:'drayage',original:'drayageOriginal',label:'Assigned Drayage',options:[{id:'1',name:'Carmel'},{id:'2',name:'18 Wheels'}]}
+        ];
+        // Calendar weeks start Monday. UTC day arithmetic avoids daylight-saving offsets.
+        function etaWeekLabel(iso, now = new Date()) {
+            if (!iso) return '';
+            const parts = iso.split('-').map(Number);
+            const eta = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+            const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+            const weekStart = today - ((now.getDay() + 6) % 7) * 86400000;
+            const weeks = Math.floor((eta - weekStart) / (7 * 86400000));
+            if (!Number.isFinite(weeks) || weeks < 0) return '';
+            return weeks === 0 ? '(This week)' : '(' + weeks + (weeks === 1 ? ' week)' : ' weeks)');
+        }
+        const qcOptions = [{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},{id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}];
+        const openIssueOptions = [{id:'1',name:'Pricing'},{id:'2',name:'Quantity'},{id:'3',name:'Freight'},{id:'4',name:'New Item'}];
+        const selected = {ibs:'',container:'',seal:'',eta:''};
+        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord158',eta:'expectedshippingdate'};
+        let data = {columns: [], shipments: []}, expanded = new Set(), edits = {}, active = null, busy = false;
+        const key = (shipmentId, lineId) => shipmentId + ':' + lineId;
+        const message = (value, error) => { $('message').textContent = value; $('message').className = error ? 'error' : 'success'; };
+        async function request(action, params, payload) {
+            const address = new URL(endpoint, location.origin);
+            address.searchParams.set('action', action);
+            Object.entries(params || {}).forEach(([k,v]) => address.searchParams.set(k, v));
+            const response = await fetch(address, payload ? {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)} : {credentials:'same-origin', cache:'no-store'});
+            const result = await response.json();
+            if (result.code === 'LOGIN_REQUIRED') {
+                window.onbeforeunload = null;
+                window.location.replace(result.loginUrl);
+                throw Error(result.error);
+            }
+            if (!result.ok) throw Error(result.error || 'Request failed.');
+            return result.data;
+        }
+        function setBusy(value) {
+            busy = value;
+            $('submit').disabled = value || !Object.keys(edits).length;
+            $('refresh').disabled = value;
+            $('filters').querySelectorAll('button,input,select').forEach(e => e.disabled = value);
+            $('shipments').querySelectorAll('select,button').forEach(e => e.disabled = value || e.dataset.readonly === 'true');
+        }
+        function cell(values) {
+            return (values || []).map(c => {
+                if (c.isImage && !c.image) return '<span class="hint">Image unavailable</span>';
+                if (c.image) return '<img class="thumb" src="' + escape(c.image) + '" data-image="' + escape(c.image) + '" alt="' + escape(c.text) + '">';
+                return c.url ? '<a target="_blank" rel="noopener" href="' + escape(c.url) + '">' + escape(c.text) + '</a>' : escape(c.text);
+            }).join('<br>');
+        }
+        function filterValues(shipment, name) {
+            const column = data.columns.find(c => !c.join && c.name === filterFields[name]);
+            const cells = column ? shipment.cells[column.key] || [] : [];
+            if (name !== 'eta') return cells.map(c => c.text);
+            return expectedEtaWeeks(cells).map(eta => String(eta.week));
+        }
+
+        function expectedEtaWeeks(cells) {
+            return cells.flatMap(cell => {
+                if (!cell.isoDate) return [];
+                const date = new Date(cell.isoDate + 'T00:00:00Z');
+                if (!Number.isFinite(date.getTime())) return [];
+                date.setUTCDate(date.getUTCDate() + 35);
+                const daysSinceMonday = (date.getUTCDay() + 6) % 7;
+                const nextMonday = date.getTime() + (7 - daysSinceMonday) * 86400000;
+                // The ISO week belongs to the year of its Thursday.
+                date.setUTCDate(date.getUTCDate() + 3 - daysSinceMonday);
+                const year = date.getUTCFullYear();
+                const week = Math.floor((date.getTime() - Date.UTC(year, 0, 1)) / 604800000) + 1;
+                return [{week, nextMonday}];
+            });
+        }
+        function filteredShipments() {
+            const transit = $('filter-transit').value;
+            const column = data.columns.find(c => !c.join && c.name === 'custrecord_transit_status');
+            return data.shipments.filter(s => {
+                if (!Object.keys(selected).every(name => !selected[name] || filterValues(s,name).includes(selected[name]))) return false;
+                if (!transit) return true;
+                const draft = edits[key(s.id,'header')];
+                if (draft && draft.transitStatus !== undefined) return draft.transitStatus === transit;
+                return !!column && (s.cells[column.key] || []).some(cell => cell.value === transit);
+            });
+        }
+        function hideChoices() {
+            Object.keys(selected).forEach(name => { $('choices-'+name).hidden = true; $('filter-'+name).setAttribute('aria-expanded','false'); });
+        }
+        function showChoices(name, query) {
+            hideChoices();
+            const list = $('choices-'+name);
+            const values = Array.from(new Set(data.shipments.reduce((all,s) => all.concat(filterValues(s,name)),[]).filter(Boolean)))
+                .filter(value => value.toLowerCase().includes(query.toLowerCase())).sort((a,b) => a.localeCompare(b,undefined,{numeric:true}));
+            list.innerHTML = '';
+            [''].concat(values).forEach(value => {
+                const button = document.createElement('button'); button.type = 'button'; button.textContent = value || 'All';
+                button.onmousedown = event => event.preventDefault();
+                button.onclick = () => { selected[name] = value; $('filter-'+name).value = value; hideChoices(); render(); };
+                list.appendChild(button);
+            });
+            list.hidden = false; $('filter-'+name).setAttribute('aria-expanded','true');
+        }
+        function mergeChanges(lines) {
+            const merged = {};
+            lines.forEach(line => {
+                const k = line.shipmentId + ':' + line.lineId;
+                if (!merged[k]) { merged[k] = Object.assign({},line); return; }
+                const target = merged[k];
+                if (line.openIssue !== undefined) {
+                    if (target.openIssue !== undefined && target.openIssue !== line.openIssue) throw Error('Conflicting Open Issue values on rows for the same IBS item line.');
+                    target.openIssue = line.openIssue; target.openIssueOriginal = line.openIssueOriginal;
+                }
+                if (line.qcStatus !== undefined) {
+                    if (target.qcStatus !== undefined && target.qcStatus !== line.qcStatus) throw Error('Conflicting QC Status values on rows for the same IBS item line.');
+                    target.qcStatus = line.qcStatus; target.qcOriginal = line.qcOriginal;
+                }
+                if (line.locationId !== undefined) {
+                    if (target.locationId !== undefined && target.locationId !== line.locationId) throw Error('Conflicting receiving locations on rows for the same IBS item line.');
+                    target.locationId = line.locationId; target.locationOriginal = line.locationOriginal;
+                }
+                if (line.rows !== undefined) {
+                    if (target.rows !== undefined && JSON.stringify(target.rows) !== JSON.stringify(line.rows)) throw Error('Conflicting inventory edits on rows for the same IBS item line.');
+                    target.rows = line.rows; target.snapshot = line.snapshot;
+                }
+            });
+            return Object.values(merged);
+        }
+        function render() {
+            const shown = filteredShipments();
+            const headers = data.columns.filter(c => c.section === 'header');
+            const shippingDateColumn = headers.find(c => !c.join && c.name === 'expectedshippingdate');
+            if (shippingDateColumn) {
+                const portEtaIndex = headers.findIndex(c => !c.join && c.name === 'custrecord_port_eta');
+                const etaIndex = portEtaIndex < 0 ? headers.indexOf(shippingDateColumn) : portEtaIndex;
+                headers.splice(etaIndex + 1, 0, {key:'expectedEtaWeek',label:'ETA Week Number'});
+            }
+            const now = new Date();
+            const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+            const items = data.columns.filter(c => c.section === 'item');
+            const locationIndex = items.findIndex(c => !c.join && c.name === 'receivinglocation');
+            if (locationIndex >= 0) {
+                const locationColumn = items.splice(locationIndex, 1)[0];
+                const statusIndex = items.findIndex(c => c.name === 'custrecord_mi_qc_status');
+                items.splice(statusIndex >= 0 ? statusIndex : items.length, 0, locationColumn);
+            }
+            const remaining = items.findIndex(c => c.name === 'quantityremaining');
+            items.splice(remaining >= 0 ? remaining + 1 : items.length,0,{key:'inventoryButton',label:'Inventory Detail'});
+            let html = '<thead><tr><th></th>' + headers.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
+            shown.forEach(s => {
+                const readOnly = s.editable ? '' : ' disabled data-readonly="true"';
+                const etaWeeks = shippingDateColumn ? expectedEtaWeeks(s.cells[shippingDateColumn.key] || []) : [];
+                const overdue = etaWeeks.some(eta => today >= eta.nextMonday);
+                html += '<tr' + (overdue ? ' class="eta-overdue"' : '') + '><td><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
+                    if (c.key === 'expectedEtaWeek') {
+                        const weeks = [...new Set(etaWeeks.map(eta => eta.week))].join('<br>');
+                        return '<td>' + weeks + (overdue ? '<span class="eta-overdue-label">Overdue</span>' : '') + '</td>';
+                    }
+                    const config = !c.join && headerEdits.find(config => config.field === c.name);
+                    if (config) {
+                        const draft = edits[key(s.id,'header')];
+                        const original = ((s.cells[c.key] || [])[0] || {}).value || '';
+                        if (config.key === 'transitStatus') {
+                            const status = config.options.find(option => option.id === original);
+                            return '<td>' + escape(status ? status.name : original) + '</td>';
+                        }
+                        const dirty = draft && draft[config.key] !== undefined;
+                        const value = dirty ? draft[config.key] : original;
+                        return '<td class="' + (dirty ? 'dirty' : '') + '"><select aria-label="' + escape(config.label) + '" data-header="' + config.key + '" data-shipment="' + escape(s.id) + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(config.options,value) + '</select></td>';
+                    }
+                    if (!c.join && c.name === 'custrecord_port_eta') {
+                        return '<td>' + (s.cells[c.key] || []).map(value => {
+                            const label = etaWeekLabel(value.isoDate);
+                            return cell([value]) + (label ? '<br><span class="eta-weeks">' + escape(label) + '</span>' : '');
+                        }).join('<br>') + '</td>';
+                    }
+                    return '<td>' + cell(s.cells[c.key]) + '</td>';
+                }).join('') + '</tr>';
+                if (expanded.has(s.id)) {
+                    html += '<tr class="expanded"><td colspan="' + (headers.length + 1) + '"><div class="item-scroll"><table><thead><tr>' + items.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
+                    s.lines.forEach(l => {
+                        const draft = edits[key(s.id,l.id)];
+                        html += '<tr>' + items.map(c => {
+                            if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
+                            if (!c.join && c.name === 'receivinglocation') {
+                                const value = draft && draft.locationId !== undefined ? draft.locationId : l.detail.locationId;
+                                return '<td class="' + (draft && draft.locationId !== undefined ? 'dirty' : '') + '"><select aria-label="Receiving Location" data-location="' + s.id + ':' + l.id + '"' + (readOnly || (busy ? ' disabled' : '')) + '>' + options(data.locations || [], value) + '</select></td>';
+                            }
+                            return '<td>' + cell(l.cells[c.key]) + '</td>';
+                        }).join('') + '</tr>';
+                    });
+                    html += '</tbody></table></div></td></tr>';
+                }
+            });
+            html += '</tbody>';
+            if (!shown.length) html += '<tbody><tr><td class="empty" colspan="' + (headers.length+1) + '">No matching shipments.</td></tr></tbody>';
+            $('shipments').innerHTML = html;
+            $('shipCount').textContent = shown.length;
+            $('lineCount').textContent = shown.reduce((sum,s) => sum+s.lines.length,0);
+            $('editCount').textContent = Object.keys(edits).length;
+            setBusy(busy);
+        }
+        async function loadShipments() {
+            const shipmentStatus = $('filter-shipment-status').value;
+            if (shipmentStatus) return request('list', {shipmentStatus});
+            const batches = await Promise.all(shipmentStatuses.map(status => request('list', {shipmentStatus:status})));
+            const shipments = new Map();
+            batches.forEach(batch => batch.shipments.forEach(shipment => shipments.set(shipment.id, shipment)));
+            return Object.assign({}, batches[0], {shipments:Array.from(shipments.values()).sort((a,b) =>
+                Number(a.id) - Number(b.id))});
+        }
+        async function load(discard, statusBeforeChange) {
+            if (busy) return;
+            if (discard && Object.keys(edits).length && !confirm('Discard pending changes and refresh?')) return;
+            if (discard) edits = {};
+            setBusy(true); message('Loading shipments…');
+            try {
+                data = await loadShipments();
+                message(''); render();
+            } catch(error) {
+                if (statusBeforeChange !== undefined) $('filter-shipment-status').value = statusBeforeChange;
+                message(error.message,true);
+            }
+            finally { setBusy(false); }
+        }
+        function options(list, value) {
+            let html = '<option value="">Select</option>';
+            if (value && !list.some(v => v.id === value)) html += '<option selected value="' + escape(value) + '">Unavailable (' + escape(value) + ')</option>';
+            return html + list.map(v => '<option value="' + escape(v.id) + '"' + (v.id === value ? ' selected' : '') + '>' + escape(v.name) + '</option>').join('');
+        }
+        function inventoryCell(column, row) {
+            switch(column.name) {
+                case 'internalid': return escape(active.inventory.id);
+                case 'item': return escape(active.item);
+                case 'location': return escape(active.location);
+                case 'inventorynumber': return escape(row.number);
+                case 'status': return escape((active.statuses.find(v => v.id === row.status) || {}).name || row.status);
+                case 'expirationdate': return escape(row.expiry);
+                case 'quantity': return escape(row.quantity);
+                default: return '—';
+            }
+        }
+        function showDetail() {
+const required = [
+    ['inventorynumber','Number'],
+    ['expirationdate','Expiration Date'],
+    ['quantity','Quantity'],
+    ['status','Status']
+];
+const columns = active.columns.filter(c => c.name !== 'binnumber');
+            required.forEach(([name,label]) => { if (!columns.some(c => c.name === name)) columns.push({name,label}); });
+            const label = (name,fallback) => escape((columns.find(c => c.name === name) || {}).label || fallback);
+            const numberField = active.rules.lot || active.rules.serial ? '<label>' + label('inventorynumber','Serial/Lot Number') + '<input id="inv-number"></label>' : '';
+            const expiryField = active.rules.lot ? '<label>' + label('expirationdate','Expiry Date') + '<input id="inv-expiry" type="date"></label>' : '';
+            const binField = active.rules.bins ? '<label>' + label('binnumber','Bin') + '<select id="inv-bin">' + options(active.bins,'') + '</select></label>' : '';
+            const statusField = active.rules.statuses ? '<label>' + label('status','Status') + '<select id="inv-status">' + options(active.statuses,'') + '</select></label>' : '';
+            $('detailBody').innerHTML = '<div class="hint">' + (active.readOnly ? 'Shipment quantities use shipment units. Assignment quantities are shown as stored.' : 'Quantities in ' + escape(active.units.name || 'base units')) + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
+                '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
+                '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+            $('detailBody').querySelectorAll('button,input,select').forEach(control => control.disabled = active.readOnly);
+            $('ok').disabled = active.readOnly;
+            active.editIndex = null;
+            updateTotal();
+        }
+        function addInventoryRow() {
+            const value = id => $(id) ? $(id).value.trim() : '';
+            const row = {
+    number: value('inv-number'),
+    expiry: value('inv-expiry'),
+    status: value('inv-status'),
+    quantity: Number(value('inv-qty'))
+};
+            let error = '';
+            if (!Number.isFinite(row.quantity) || row.quantity <= 0) error = 'Enter Quantity greater than zero.';
+            if ((active.rules.lot || active.rules.serial) && !row.number) error = 'Enter Serial/Lot Number.';
+         //   if (active.rules.bins && !row.bin) error = 'Select Bin.';
+            if (active.rules.statuses && !row.status) error = 'Select Status.';
+            if (active.rules.serial && row.quantity !== 1) error = 'Serial quantity must be 1.';
+            if ($('inv-expiry') && !$('inv-expiry').checkValidity()) error = 'Enter a valid expiration date.';
+            const otherRows = active.rows.filter((r,i) => i !== active.editIndex);
+            const total = otherRows.reduce((sum,r) => sum+Number(r.quantity),0) + row.quantity;
+            if (total-active.max > 0.00000001) error = 'Inventory detail quantity cannot be more than ' + active.max + '.';
+            if (active.rules.serial && otherRows.some(r => r.number.toLowerCase() === row.number.toLowerCase())) error = 'This serial number already exists.';
+            if (error) { $('detailError').textContent = error; return false; }
+            const duplicate = active.rules.lot && active.editIndex === null ? active.rows.find(r => r.number.toLowerCase() === row.number.toLowerCase() && r.status === row.status && r.expiry === row.expiry) : null;
+            if (duplicate) {
+                if (!confirm('This lot number already exists. Click OK to merge and add the quantity.')) return;
+                duplicate.quantity = Number(duplicate.quantity) + row.quantity;
+            } else if (active.editIndex !== null) active.rows[active.editIndex] = row;
+            else active.rows.push(row);
+            showDetail();
+            return true;
+        }
+        function updateTotal() { $('total').textContent = Math.round(active.rows.reduce((sum,r) => sum + (Number(r.quantity)||0),0)*1e8)/1e8; }
+        function openDetail(shipmentId,lineId) {
+            if (busy) return;
+            const shipment = data.shipments.find(s => s.id === shipmentId);
+            const line = shipment && shipment.lines.find(l => l.id === lineId);
+            if (!line || !line.detail) { message('Inventory detail is not available. Refresh the page.',true); return; }
+            const stored = line.detail;
+            const draft = edits[key(shipmentId,lineId)];
+            active = Object.assign({}, stored, {readOnly:true,rows:JSON.parse(JSON.stringify(draft && draft.rows ? draft.rows : stored.inventory.rows))});
+            showDetail(); $('modal').hidden = false; $('close').focus();
+        }
+        function closeDetail() { $('modal').hidden = true; active = null; }
+        function stageDetail() {
+            if (active.editIndex !== null && !addInventoryRow()) return;
+            if (['inv-number','inv-expiry','inv-status','inv-qty'].some(id => $(id) && $(id).value)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
+            let total = 0; const serials = new Set();
+            for (const row of active.rows) {
+                const q = Number(row.quantity);
+                let error = '';
+                if (!Number.isFinite(q) || q <= 0) error = 'Enter a quantity greater than zero on every row.';
+                if ((active.rules.lot || active.rules.serial) && !row.number.trim()) error = 'Enter each lot/serial number.';
+              //  if (active.rules.bins && !row.bin) error = 'Select each bin.';
+                if (active.rules.statuses && !row.status) error = 'Select each status.';
+                if (active.rules.serial && (q !== 1 || serials.has(row.number.trim().toLowerCase()))) error = 'Use unique serial numbers with quantity 1.';
+                serials.add(row.number.trim().toLowerCase()); total += q;
+                if (error) { $('detailError').textContent = error; return false; }
+            }
+            if (total-active.max > 0.00000001) { $('detailError').textContent = 'Total inventory quantity cannot exceed ' + active.max + '.'; return; }
+            const k = key(active.shipmentId,active.lineId);
+            const draft = edits[k] || {shipmentId:active.shipmentId,lineId:active.lineId,itemId:active.itemId,poId:active.poId,inventoryId:active.inventory.id};
+            if (JSON.stringify(active.rows) === JSON.stringify(active.inventory.rows)) { delete draft.rows; delete draft.snapshot; }
+            else { draft.rows = active.rows; draft.snapshot = active.snapshot; }
+            if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined || draft.openIssue !== undefined) edits[k] = draft;
+            else delete edits[k];
+            closeDetail(); render();
+        }
+        async function submit() {
+            if (busy || !Object.keys(edits).length) return;
+            setBusy(true); message('Validating and saving changes…');
+            const groups = {};
+            Object.values(edits).forEach(e => { if (!groups[e.shipmentId]) groups[e.shipmentId] = []; groups[e.shipmentId].push(e); });
+            let saved = 0;
+            try {
+                for (const [shipmentId,lines] of Object.entries(groups)) {
+                    const header = lines.find(l => l.lineId === 'header');
+                    const payload = {shipmentId,lines:mergeChanges(lines.filter(l => l.lineId !== 'header'))};
+                    if (header) headerEdits.forEach(config => {
+                        if (header[config.key] !== undefined) {
+                            payload[config.key] = header[config.key];
+                            payload[config.original] = header[config.original];
+                        }
+                    });
+                    await request('save', {}, payload);
+                    lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
+                    saved++;
+                }
+                data = await loadShipments();
+                message('Changes saved for ' + saved + ' shipment(s).');
+            } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
+            finally { setBusy(false); render(); }
+        }
+        $('filters').onsubmit = event => event.preventDefault();
+        Object.keys(selected).forEach(name => {
+            const input = $('filter-'+name);
+            input.onfocus = () => showChoices(name,'');
+            input.oninput = () => { if (!input.value) { selected[name] = ''; render(); } showChoices(name,input.value); };
+            input.onkeydown = event => {
+                if (event.key === 'Escape') { hideChoices(); input.value = selected[name]; }
+                if (event.key === 'Enter') { event.preventDefault(); const choices = $('choices-'+name).querySelectorAll('button'); if (choices.length === 2) choices[1].click(); }
+            };
+            input.onblur = () => { input.value = selected[name]; };
+        });
+        document.addEventListener('click', event => { if (!event.target.closest('.filter-field')) hideChoices(); });
+        $('refresh').onclick = () => load(true);
+        $('filter-transit').onchange = render;
+        let loadedStatus = 'inTransit';
+        async function switchShipmentStatus() {
+            await load(false, loadedStatus);
+            loadedStatus = $('filter-shipment-status').value;
+        }
+        $('filter-shipment-status').onchange = switchShipmentStatus;
+        $('clear').onclick = () => {
+            Object.keys(selected).forEach(name => { selected[name] = ''; $('filter-'+name).value = ''; });
+            $('filter-transit').value = '';
+            hideChoices();
+            $('filter-shipment-status').value = '';
+            if (loadedStatus !== '') return switchShipmentStatus();
+            render();
+        };
+        $('submit').onclick = submit;
+        $('shipments').onchange = event => {
+            if (event.target.dataset.header) {
+                if (busy) return;
+                const shipmentId = event.target.dataset.shipment;
+                const config = headerEdits.find(config => config.key === event.target.dataset.header);
+                if (!config) return;
+                const shipment = data.shipments.find(s => s.id === shipmentId);
+                const column = data.columns.find(c => !c.join && c.name === config.field);
+                const original = ((shipment.cells[column.key] || [])[0] || {}).value || '';
+                const k = key(shipmentId,'header');
+                const draft = edits[k] || {shipmentId,lineId:'header'};
+                if (event.target.value === original) { delete draft[config.key]; delete draft[config.original]; }
+                else { draft[config.key] = event.target.value; draft[config.original] = original; }
+                if (headerEdits.some(config => draft[config.key] !== undefined)) edits[k] = draft;
+                else delete edits[k];
+                render();
+                return;
+            }
+            const isStatus = !!event.target.dataset.qc;
+            const isIssue = !!event.target.dataset.issue;
+            const target = event.target.dataset.qc || event.target.dataset.location || event.target.dataset.issue;
+            if (!target || busy) return;
+            const [shipmentId,lineId] = target.split(':');
+            const shipment = data.shipments.find(s => s.id === shipmentId);
+            const line = shipment.lines.find(l => l.id === lineId);
+            const selectedValue = event.target.value;
+            shipment.lines.filter(l => l.id === line.id).forEach(l => {
+                const k = key(shipmentId,l.id);
+                const draft = edits[k] || {shipmentId,lineId:l.id,itemId:l.itemId,poId:l.poId,inventoryId:l.detail.inventory.id};
+                const stageLocation = value => {
+                    if (value === l.detail.locationId) { delete draft.locationId; delete draft.locationOriginal; }
+                    else { draft.locationId = value; draft.locationOriginal = l.detail.locationId; }
+                };
+                if (isIssue) {
+                    if (selectedValue === l.openIssueOriginal) { delete draft.openIssue; delete draft.openIssueOriginal; }
+                    else { draft.openIssue = selectedValue; draft.openIssueOriginal = l.openIssueOriginal; }
+                } else if (isStatus) {
+                    l.qcInitial = selectedValue;
+                    if (selectedValue === l.qcOriginal) { delete draft.qcStatus; delete draft.qcOriginal; }
+                    else { draft.qcStatus = selectedValue; draft.qcOriginal = l.qcOriginal; }
+                    if (selectedValue === '2') stageLocation('435');
+                } else {
+                    stageLocation(selectedValue);
+                }
+                if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined || draft.openIssue !== undefined) edits[k] = draft;
+                else delete edits[k];
+            });
+            render();
+        };
+        $('shipments').onclick = event => {
+            const button = event.target.closest('button');
+            if (button && !busy) {
+                if (button.dataset.expand) { const id = button.dataset.expand; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
+                if (button.dataset.detail) { const ids = button.dataset.detail.split(':'); openDetail(ids[0],ids[1]); }
+            }
+            if (event.target.dataset.image) { $('largeImage').src = event.target.dataset.image; $('imageModal').hidden = false; $('closeImage').focus(); }
+        };
+        $('detailBody').onclick = event => {
+            if (event.target.id === 'addRow') addInventoryRow();
+            if (event.target.dataset.remove !== undefined) { active.rows.splice(Number(event.target.dataset.remove),1); showDetail(); }
+            if (event.target.dataset.edit !== undefined) {
+                active.editIndex = Number(event.target.dataset.edit); const row = active.rows[active.editIndex];
+                [['inv-number','number'],['inv-expiry','expiry'],['inv-status','status'],['inv-qty','quantity']].forEach(([id,field]) => { if ($(id)) $(id).value = row[field]; });
+                $('addRow').textContent = 'Update Row';
+            }
+        };
+        $('close').onclick = closeDetail; $('cancel').onclick = closeDetail; $('ok').onclick = stageDetail;
+        $('closeImage').onclick = () => $('imageModal').hidden = true;
+        document.onkeydown = event => {
+            if (event.key === 'Escape') { if (!$('imageModal').hidden) $('imageModal').hidden = true; else if (!$('modal').hidden) closeDetail(); }
+        };
+        window.onbeforeunload = event => { if (Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
+        load(false);
+    }
+
+    return {onRequest};
+});
