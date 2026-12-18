@@ -22,7 +22,10 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         {field:'custrecord_mi_ibs_customs_cleared',key:'customsCleared',original:'customsClearedOriginal',label:'Customs Cleared',text:true,maxLength:300,highlightBlank:true},
         {field:'custrecord_mi_ibs_pickup_number',key:'pickupNumber',original:'pickupNumberOriginal',label:'Pickup Number',text:true,maxLength:300,highlightBlank:true},
         {field:'custrecord_mi_ibs_ocean_date',key:'oceanDate',original:'oceanDateOriginal',label:'Ocean',date:true},
-        {field:'custrecord_mi_ibs_yard_date',key:'yardDate',original:'yardDateOriginal',label:'Yard',date:true}
+        {field:'custrecord_mi_ibs_yard_date',key:'yardDate',original:'yardDateOriginal',label:'Yard',date:true},
+        {field:'custrecord_mi_ibs_port_date',key:'portDate',original:'portDateOriginal',label:'Port',date:true},
+        {field:'custrecord_mi_ibs_terminal_date',key:'terminalDate',original:'terminalDateOriginal',label:'Terminal',date:true},
+        {field:'custrecord_inbship_empty_at_terminal',key:'emptiedDate',original:'emptiedDateOriginal',label:'Emptied',date:true}
     ];
     const HEADER_EDITS = [
         ...SHIPMENT_FIELDS,
@@ -310,6 +313,19 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             });
         });
         const shipments = Array.from(groups.values()).map(s => Object.assign({}, s, {lines: Array.from(s.lines.values())}));
+        const vendorColumn = meta.find(column => !column.join && column.name === 'vendor');
+        if (vendorColumn) {
+            const shipper = {key:'shipperName',name:'shipperName',join:'',label:'Shipper Name',section:'header'};
+            const destination = meta.findIndex(column => column.name === 'custrecord_mi_ibs_port_dest');
+            meta.splice(destination < 0 ? meta.length : destination, 0, shipper);
+            shipments.forEach(shipment => {
+                const vendors = new Map();
+                shipment.lines.forEach(line => (line.cells[vendorColumn.key] || []).forEach(vendor => {
+                    if (vendor.text) vendors.set(vendor.value || vendor.text, {value:vendor.value,text:vendor.text});
+                }));
+                shipment.cells[shipper.key] = [...vendors.values()];
+            });
+        }
         addPalletTotals(shipments, meta);
         preloadDetails(shipments, meta);
         log.debug({title: 'IBS search loaded', details: {searchId, resultRows: pages.count, shipments: shipments.length}});
@@ -1078,6 +1094,10 @@ const identity = row => JSON.stringify([
                     }
                     if (c.containerKey) {
                         return '<td>' + cnContainerValues(s, c).map(escape).join('<br>') + '</td>';
+                    }
+                    if (c.key === 'shipperName') {
+                        const values = s.cells[c.key] || [];
+                        return '<td class="' + (values.length ? '' : 'required-blank') + '">' + cell(values) + '</td>';
                     }
                     const config = !c.join && headerEdits.find(config => config.field === c.name);
                     if (config && config.date) {
