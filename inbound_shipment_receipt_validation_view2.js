@@ -766,14 +766,17 @@ const identity = row => JSON.stringify([
                 '<div class="filter-field"><label for="filter-shipment-status">INBSHIP Status</label><select id="filter-shipment-status"><option value="">All</option>' +
                 SHIPMENT_STATUSES.filter(status => !status.allOnly).map(status => '<option value="' + status.id + '"' + (status.id === 'inTransit' ? ' selected' : '') + '>' + status.name + '</option>').join('') +
                 '</select></div><button type="button" id="clear">Clear</button></form>' +
-            '<div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
+            '<section class="shipment-tools"><details><summary>Columns</summary><div id="shipment-columns"></div></details>' +
+            '<button id="highlight-selected" disabled>Toggle red highlight</button><button id="export-selected" disabled>Export for 18 Wheels (CSV)</button>' +
+            '<button id="print-selected" disabled>Print container receipts</button></section>' +
+            '<section id="print-receipts" aria-label="Container receipts"></section><div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
             '<div id="modal" class="modal" role="dialog" aria-modal="true" aria-label="Inventory Detail" hidden><div class="dialog"><div class="dialog-head"><strong>Inventory Detail</strong><button id="close">×</button></div><div id="detailBody" class="dialog-body"></div><div class="dialog-actions"><button id="cancel">Cancel</button><button id="ok" class="primary">OK</button></div></div></div>' +
             '<div id="imageModal" class="modal" role="dialog" aria-modal="true" aria-label="Image preview" hidden><div class="image-dialog"><button id="closeImage">Close</button><img id="largeImage" alt="Full size image"></div></div>' +
             '<script>(' + client.toString() + ')(' + JSON.stringify(endpoint).replace(/</g, '\\u003c') + ',' + JSON.stringify(SHIPMENT_STATUSES.map(status => status.id)) + ');</script></body></html>';
     }
 
     function styles() {
-        return `.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+        return `.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}main:has(#print-receipts:not(:empty)){border:0;margin:0}#print-receipts:not(:empty){display:block}#print-receipts article+article{break-before:page}#print-receipts h2{font-size:16pt}#print-receipts td,#print-receipts th{white-space:normal}}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
     function client(endpoint, shipmentStatuses) {
@@ -822,7 +825,8 @@ const identity = row => JSON.stringify([
             $('submit').disabled = value || !Object.keys(edits).length;
             $('refresh').disabled = value;
             $('filters').querySelectorAll('button,input,select').forEach(e => e.disabled = value);
-            $('shipments').querySelectorAll('select,button').forEach(e => e.disabled = value || e.dataset.readonly === 'true');
+            updateShipmentActions();
+            $('shipments').querySelectorAll('select,button,input').forEach(e => e.disabled = value || e.dataset.readonly === 'true');
         }
         function cell(values) {
             return (values || []).map(c => {
@@ -906,15 +910,91 @@ const identity = row => JSON.stringify([
             });
             return Object.values(merged);
         }
+        const selectedShipments = new Set();
+        const markedShipments = new Set();
+        const hiddenColumns = new Set();
+        let shownShipments = [];
+        let shipmentColumns = [];
+
+        function plainCell(cells) {
+            return (cells || []).map(cell => cell.text).filter(Boolean).join('; ');
+        }
+
+        function palletTotal(rows, getCells) {
+            let total = 0;
+            for (const row of rows) {
+                const value = (getCells(row) || [])[0]?.value;
+                if (value === '' || value == null) return 'Unavailable';
+                const amount = Number(String(value).replace(/,/g, ''));
+                if (!Number.isFinite(amount)) return 'Unavailable';
+                total += amount;
+            }
+            return String(Number(total.toFixed(8)));
+        }
+
+        function selectedVisibleShipments() {
+            return shownShipments.filter(shipment => selectedShipments.has(shipment.id));
+        }
+
+        function updateShipmentActions() {
+            const disabled = busy || !selectedVisibleShipments().length;
+            ['highlight-selected','export-selected','print-selected'].forEach(id => { $(id).disabled = disabled; });
+        }
+
+        function exportSelectedShipments() {
+            const columns = shipmentColumns.filter(column => !hiddenColumns.has(column.key));
+            const csvCell = value => {
+                value = String(value);
+                if (/^\s*[=+@-]/.test(value) || /^[\t\r\n]/.test(value)) value = "'" + value;
+                return '"' + value.replace(/"/g, '""') + '"';
+            };
+            const lines = [columns.map(column => column.label)];
+            selectedVisibleShipments().forEach(shipment => lines.push(columns.map(column =>
+                column.key === 'expectedEtaWeek' ? shipmentEtaWeeks(shipment).map(eta => eta.week).join(', ') :
+                    plainCell(shipment.cells[column.key]))));
+            const csv = lines.map(row => row.map(csvCell).join(',')).join('\r\n');
+            const href = URL.createObjectURL(new Blob(['\uFEFF', csv], {type:'text/csv;charset=utf-8'}));
+            const link = document.createElement('a');
+            link.href = href;
+            link.download = '18 Wheels - Inbound Shipments.csv';
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(href), 1000);
+        }
+
+        function printSelectedShipments() {
+            const itemNames = ['item','description','purchaseorder','quantityexpected','quantityreceived','quantityremaining','receivinglocation'];
+            const items = itemNames.map(name => data.columns.find(column => !column.join && column.name === name)).filter(Boolean);
+            $('print-receipts').innerHTML = selectedVisibleShipments().map(shipment => {
+                const fields = shipmentColumns.filter(column => !column.containerKey && !['custrecord_conatiner_images','expectedEtaWeek'].includes(column.key));
+                return '<article><h2>Inbound Container Receipt</h2><dl>' + fields.filter(column => column.name !== 'custrecord_conatiner_images').map(column =>
+                    '<dt>' + escape(column.label) + '</dt><dd>' + escape(plainCell(shipment.cells[column.key])) + '</dd>').join('') +
+                    '</dl><table><thead><tr>' + items.map(column => '<th>' + escape(column.label) + '</th>').join('') +
+                    '</tr></thead><tbody>' + shipment.lines.map(line => '<tr>' + items.map(column =>
+                        '<td>' + escape(plainCell(line.cells[column.key])) + '</td>').join('') + '</tr>').join('') + '</tbody></table></article>';
+            }).join('');
+            try { window.print(); } finally { $('print-receipts').innerHTML = ''; }
+        }
+
+        function shipmentEtaWeeks(shipment) {
+            const column = data.columns.find(c => !c.join && c.name === 'expectedshippingdate');
+            return column ? expectedEtaWeeks(shipment.cells[column.key] || []) : [];
+        }
+
         function render() {
             const shown = filteredShipments();
-            const headers = data.columns.filter(c => c.section === 'header');
-            const shippingDateColumn = headers.find(c => !c.join && c.name === 'expectedshippingdate');
+            shownShipments = shown;
+            const allHeaders = data.columns.filter(c => c.section === 'header');
+            const shippingDateColumn = allHeaders.find(c => !c.join && c.name === 'expectedshippingdate');
             if (shippingDateColumn) {
-                const portEtaIndex = headers.findIndex(c => !c.join && c.name === 'custrecord_port_eta');
-                const etaIndex = portEtaIndex < 0 ? headers.indexOf(shippingDateColumn) : portEtaIndex;
-                headers.splice(etaIndex + 1, 0, {key:'expectedEtaWeek',label:'ETA Week Number'});
+                const portEtaIndex = allHeaders.findIndex(c => !c.join && c.name === 'custrecord_port_eta');
+                const etaIndex = portEtaIndex < 0 ? allHeaders.indexOf(shippingDateColumn) : portEtaIndex;
+                allHeaders.splice(etaIndex + 1, 0, {key:'expectedEtaWeek',label:'ETA Week Number'});
             }
+            shipmentColumns = allHeaders;
+            const headers = allHeaders.filter(column => !hiddenColumns.has(column.key));
+            $('shipment-columns').innerHTML = allHeaders.map(column =>
+                '<label><input type="checkbox" data-column="' + escape(column.key) + '"' +
+                (hiddenColumns.has(column.key) ? '' : ' checked') + '> ' + escape(column.label) + '</label>').join('');
             const now = new Date();
             const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
             const items = data.columns.filter(c => c.section === 'item');
@@ -924,14 +1004,17 @@ const identity = row => JSON.stringify([
                 const statusIndex = items.findIndex(c => c.name === 'custrecord_mi_qc_status');
                 items.splice(statusIndex >= 0 ? statusIndex : items.length, 0, locationColumn);
             }
+            const palletColumn = items.find(column => column.label.trim().replace(/\s+/g, ' ').toLowerCase() === 'qty pallets expected');
             const remaining = items.findIndex(c => c.name === 'quantityremaining');
             items.splice(remaining >= 0 ? remaining + 1 : items.length,0,{key:'inventoryButton',label:'Inventory Detail'});
             let html = '<thead><tr><th></th>' + headers.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
             shown.forEach(s => {
                 const readOnly = s.editable ? '' : ' disabled data-readonly="true"';
-                const etaWeeks = shippingDateColumn ? expectedEtaWeeks(s.cells[shippingDateColumn.key] || []) : [];
+                const etaWeeks = shipmentEtaWeeks(s);
                 const overdue = etaWeeks.some(eta => today >= eta.nextMonday);
-                html += '<tr' + (overdue ? ' class="eta-overdue"' : '') + '><td><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
+                const rowClasses = [overdue ? 'eta-overdue' : '', markedShipments.has(s.id) ? 'manual-highlight' : ''].join(' ');
+                html += '<tr class="' + rowClasses + '"><td><input class="shipment-select" type="checkbox" aria-label="Select shipment" data-select-shipment="' + escape(s.id) + '"' +
+                    (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
                     if (c.key === 'expectedEtaWeek') {
                         const weeks = [...new Set(etaWeeks.map(eta => eta.week))].join('<br>');
                         return '<td>' + weeks + (overdue ? '<span class="eta-overdue-label">Overdue</span>' : '') + '</td>';
@@ -969,11 +1052,15 @@ const identity = row => JSON.stringify([
                             return '<td>' + cell(l.cells[c.key]) + '</td>';
                         }).join('') + '</tr>';
                     });
-                    html += '</tbody></table></div></td></tr>';
+                    const lineTotal = palletColumn ? palletTotal(s.lines, line => line.cells[palletColumn.key]) : 'Unavailable';
+                    html += '</tbody><tfoot><tr><td colspan="' + items.length + '">Expected pallets: ' + escape(lineTotal) +
+                        '</td></tr></tfoot></table></div></td></tr>';
                 }
             });
             html += '</tbody>';
             if (!shown.length) html += '<tbody><tr><td class="empty" colspan="' + (headers.length+1) + '">No matching shipments.</td></tr></tbody>';
+            const visibleTotal = palletTotal(shown, shipment => shipment.cells.totalPallets);
+            html += '<tfoot><tr><td colspan="' + (headers.length + 1) + '">Pallets in filtered shipments: ' + escape(visibleTotal) + '</td></tr></tfoot>';
             $('shipments').innerHTML = html;
             $('shipCount').textContent = shown.length;
             $('lineCount').textContent = shown.reduce((sum,s) => sum+s.lines.length,0);
@@ -1161,7 +1248,31 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             render();
         };
         $('submit').onclick = submit;
+        $('shipment-columns').onchange = event => {
+            const key = event.target.dataset.column;
+            if (!key) return;
+            if (event.target.checked) hiddenColumns.delete(key);
+            else hiddenColumns.add(key);
+            render();
+            const control = Array.from($('shipment-columns').querySelectorAll('input')).find(input => input.dataset.column === key);
+            if (control) control.focus();
+        };
+        $('highlight-selected').onclick = () => {
+            const shipments = selectedVisibleShipments();
+            const remove = shipments.every(shipment => markedShipments.has(shipment.id));
+            shipments.forEach(shipment => remove ? markedShipments.delete(shipment.id) : markedShipments.add(shipment.id));
+            render();
+        };
+        $('export-selected').onclick = exportSelectedShipments;
+        $('print-selected').onclick = printSelectedShipments;
         $('shipments').onchange = event => {
+            const selectedId = event.target.dataset.selectShipment;
+            if (selectedId) {
+                if (event.target.checked) selectedShipments.add(selectedId);
+                else selectedShipments.delete(selectedId);
+                updateShipmentActions();
+                return;
+            }
             if (event.target.dataset.header) {
                 if (busy) return;
                 const shipmentId = event.target.dataset.shipment;
