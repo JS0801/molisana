@@ -15,6 +15,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             {id:'4',name:'QC Released'},{id:'5',name:'QC Deviated'}]
     };
     const SHIPMENT_FIELDS = [
+        {field:'custrecord_mi_ibs_shipper_name',key:'shipperName',original:'shipperNameOriginal',label:'Shipper Name',text:true,maxLength:300,highlightBlank:true},
         {field:'custrecord_mi_ibs_port_dest',key:'portDestination',original:'portDestinationOriginal',label:'Port Destination',options:[
             {id:'1',name:'Montreal'},{id:'2',name:'Halifax'},{id:'3',name:'NY'},{id:'4',name:'Philadelphia'},
             {id:'5',name:"St John's"},{id:'6',name:'Syracuse'}
@@ -320,19 +321,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             });
         });
         const shipments = Array.from(groups.values()).map(s => Object.assign({}, s, {lines: Array.from(s.lines.values())}));
-        const vendorColumn = meta.find(column => !column.join && column.name === 'vendor');
-        if (vendorColumn) {
-            const shipper = {key:'shipperName',name:'shipperName',join:'',label:'Shipper Name',section:'header'};
-            const destination = meta.findIndex(column => column.name === 'custrecord_mi_ibs_port_dest');
-            meta.splice(destination < 0 ? meta.length : destination, 0, shipper);
-            shipments.forEach(shipment => {
-                const vendors = new Map();
-                shipment.lines.forEach(line => (line.cells[vendorColumn.key] || []).forEach(vendor => {
-                    if (vendor.text) vendors.set(vendor.value || vendor.text, {value:vendor.value,text:vendor.text});
-                }));
-                shipment.cells[shipper.key] = [...vendors.values()];
-            });
-        }
         addPalletTotals(shipments, meta);
         preloadDetails(shipments, meta);
         log.debug({title: 'IBS search loaded', details: {searchId, resultRows: pages.count, shipments: shipments.length}});
@@ -1153,7 +1141,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                         ['custrecord_voyage_reference','Voyage reference'],['custrecord_mi_ibs_port_dest','Port destination'],
                         ['custrecord_mi_ibs_customs_cleared','Customs cleared'],['custrecord_mi_ibs_pickup_number','Pickup number'],
                         ['custrecord_mi_drayage','Assigned drayage'],['custrecord_mi_assigned_lumper','Assigned lumper']], '') +
-                    (col('shipperName') ? '<div class="rc-note"><strong>Shipper</strong> &nbsp;' + fmt(get('shipperName')) + '</div>' : '') +
+                    (col('custrecord_mi_ibs_shipper_name') ? '<div class="rc-note"><strong>Shipper Name</strong> &nbsp;' + fmt(get('custrecord_mi_ibs_shipper_name')) + '</div>' : '') +
                     fields([['custrecord_mi_ibs_ocean_date','Ocean'],['custrecord_mi_ibs_port_date','Port'],['custrecord_mi_ibs_terminal_date','Terminal'],
                         ['custrecord_mi_ibs_yard_date','Yard'],['custrecord_inbship_empty_at_terminal','Emptied']], 'rc-dates') +
                     (get('memo') ? '<div class="rc-note"><strong>Shipment memo</strong> &nbsp;' + escape(get('memo')) + '</div>' : '') +
@@ -1179,7 +1167,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             'shipmentnumber','custrecord157','cnContainer','custrecord158','expectedshippingdate',
             'custrecord_port_eta','expectedEtaWeek','vesselnumber','totalPallets','memo',
             'custrecord_mi_container_type','custrecord_conatiner_images','custrecord_voyage_reference',
-            'shipperName','custrecord_mi_ibs_port_dest','custrecord_mi_ibs_customs_cleared',
+            'custrecord_mi_ibs_shipper_name','custrecord_mi_ibs_port_dest','custrecord_mi_ibs_customs_cleared',
             'custrecord_mi_ibs_pickup_number','custrecord_mi_ibs_ocean_date','custrecord_mi_ibs_port_date',
             'custrecord_mi_ibs_terminal_date','custrecord_mi_drayage','custrecord_mi_ibs_yard_date',
             'custrecord_mi_assigned_lumper','custrecord_inbship_empty_at_terminal','custrecord_transit_status'
@@ -1250,10 +1238,6 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                     }
                     if (c.containerKey) {
                         return '<td>' + cnContainerValues(s, c).map(escape).join('<br>') + '</td>';
-                    }
-                    if (c.key === 'shipperName') {
-                        const values = s.cells[c.key] || [];
-                        return '<td class="' + (values.length ? '' : 'required-blank') + '">' + cell(values) + '</td>';
                     }
                     if (c.name === 'custrecord_transit_status') return '<td>' + escape(stage.label) +
                         (stage.late ? '<span class="eta-overdue-label">' + escape(stage.late) + '</span>' : '') + '</td>';
