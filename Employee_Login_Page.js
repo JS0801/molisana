@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/ui/serverWidget', 'N/search', 'N/log', 'N/crypto', 'N/record', 'N/runtime'],
-function (ui, search, log, crypto, record, runtime) {
+define(['N/ui/serverWidget', 'N/search', 'N/log', 'N/crypto', 'N/record', 'N/runtime','N/cache','N/crypto/random','N/url'],
+function (ui, search, log, crypto, record, runtime, cache, random, url) {
 
   function onRequest(context) {
     const isGET = context.request.method === 'GET';
@@ -12,26 +12,34 @@ function (ui, search, log, crypto, record, runtime) {
     const form = ui.createForm({ title: 'Molisana Portal' }); // header hidden via CSS
 
     // Keep your extforms URL so links retain script/deploy/compid/ns-at
-    const currentUrl = "https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo";
+    const currentUrl = 'https://4975346-sb1.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346_SB1&ns-at=AAEJ7tMQVX_Q5HjPmHCAhrV_3bLC8hvfCGBtxMDWrxij4VwHn8Y';
     const joiner = currentUrl.indexOf('?') > -1 ? '&' : '?';
 
     // --- Signed session helpers (so GET can be "logged in") ---
     const SECRET = runtime.getCurrentScript().getParameter({ name: 'custscript_portal_secret' }) || 'change-me';
-    const TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
 
-    function sign(empid, ts) {
+    function legacySign(empid, ts) {
       const h = crypto.createHash({ algorithm: crypto.HashAlg.SHA256 });
       h.update({ input: empid + '|' + ts + '|' + SECRET });
       return h.digest({ outputEncoding: crypto.Encoding.HEX });
     }
+    function toolUrl(id){try{return url.resolveScript({scriptId:id,deploymentId:1,returnExternalUrl:true});}catch(e){return currentUrl;}}
+    const sessions=cache.getCache({name:'mi_sb1_ibs_portal_v1',scope:cache.Scope.PUBLIC});
+    const TOKEN_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
+    function sign(empid, ts) {
+      const token = random.generateUUID().replace(/-/g,'') + random.generateUUID().replace(/-/g,'');
+      sessions.put({key:'ibs_'+token,value:String(empid)+'|'+ts,ttl:1800});
+      return token;
+    }
     function verify(empid, ts, sig) {
       if (!empid || !ts || !sig) return false;
       if (Math.abs(Date.now() - parseInt(ts, 10)) > TOKEN_TTL_MS) return false;
-      try { return sign(empid, ts) === sig; } catch (e) { log.error('verify token', e); return false; }
+      try { return sessions.get({key:'ibs_'+sig}) === String(empid)+'|'+ts; } catch (e) { log.error('verify token', e); return false; }
     }
 
     // Vendor Bill Approval tile (same shared token as the other tools)
-    const VB_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=3597&deploy=1&compid=4975346&ns-at=AAEJ7tMQI72usOcKnZXjZTEWK6RnSYmy-rFCR124tEQ5npv7o2k';
+    const VB_URL = toolUrl(3597);
     function vendorBillUrl(empid, ts, sig) {
       return VB_URL + '&empid=' + encodeURIComponent(empid) + '&ts=' + ts + '&sig=' + sig;
     }
@@ -47,10 +55,10 @@ function (ui, search, log, crypto, record, runtime) {
     }
 
     // Inbound Shipment Receipt Validation tile (portal access 9).
-    function inboundShipmentTile(empid, ts, sig) {
-      const link = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=3495&deploy=1&compid=4975346&ns-at=AAEJ7tMQ8nTb-9Qu7pCoGOC_hbiFEQOotVbdudkFYvolLxZPpMA'
+    function inboundShipmentTile(empid, ts, sig, regular=false) {
+      const link = (regular ? 'https://4975346-sb1.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=4162&deploy=1&compid=4975346_SB1&ns-at=AAEJ7tMQ4VPuRkFSli9ZqL-TB1IuXoCHU9QV5435VzEI7TR9OXw' : 'https://4975346-sb1.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=3495&deploy=1&compid=4975346_SB1&ns-at=AAEJ7tMQqaJ5ox4zQ2SjitN6uUvRa6N6K_uUS2ii0ohKJS1QJIw')
         + '&empid=' + encodeURIComponent(empid) + '&ts=' + encodeURIComponent(ts) + '&sig=' + encodeURIComponent(sig);
-      return `<div class="tile"><a class="tile-link" href="${link}" target="_blank" rel="noopener"><div class="tile-hero inv">${svgVendorBill}</div><div class="tile-body"><p class="tile-title">Inbound Shipment Receipt Validation</p><p class="tile-desc">Review shipments and validate inventory details.</p></div></a></div>`;
+      return `<div class="tile"><a class="tile-link" href="${link}" target="_blank" rel="noopener"><div class="tile-hero inv">${svgVendorBill}</div><div class="tile-body"><p class="tile-title">Inbound Shipment Receipt Validation (${regular?'Regular':'Admin'})</p><p class="tile-desc">Review shipments and validate inventory details.</p></div></a></div>`;
     }
 
     // --- Base CSS/HTML (needed before any branch that appends) ---
@@ -133,11 +141,11 @@ function (ui, search, log, crypto, record, runtime) {
       const sig = params.sig;
 
       // URLs for tiles
-      const urlItemInventory = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2107&deploy=1&compid=4975346&ns-at=AAEJ7tMQCF0_DxXiMjqflLLzgpO9FsliNEe7-SwDzKCWE2BzC-4&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-      const urlPriceChange   = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2311&deploy=1&compid=4975346&ns-at=AAEJ7tMQL9UOA94WkZJa9hx-tE5vj4RGzOoM-JVdXqNbMHypnes&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-      const urlMIReorder     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2108&deploy=1&compid=4975346&ns-at=AAEJ7tMQmJxVsovhMpsEMUF39xnBuyMwWM4G2T7SnvA62twq8hg&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-      const urlPlannedPO     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2313&deploy=1&compid=4975346&ns-at=AAEJ7tMQw0WmH41Gs02OQcTCXn0VTpmqW6ShNtGIxBftDD0rD7c&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-      const urlAvailTool     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2644&deploy=1&compid=4975346&ns-at=AAEJ7tMQZ1fX7Js6L66rPn3Jy3YA_j6ntOznzRLSRFWZPZhUQCc&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
+      const urlItemInventory = `${toolUrl(2107)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+      const urlPriceChange   = `${toolUrl(2311)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+      const urlMIReorder     = `${toolUrl(2108)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+      const urlPlannedPO     = `${toolUrl(2313)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+      const urlAvailTool     = `${toolUrl(2644)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
 
       const svgInv = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M3 9h18M8 13h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
       const svgPrice = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12a8 8 0 1 0 16 0" stroke="currentColor" stroke-width="1.5"/><path d="M12 6v12M9 9h6M9 15h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
@@ -198,8 +206,9 @@ function (ui, search, log, crypto, record, runtime) {
           </a>
         </div>`; }
 
-      if (has(8)) tilesHtml += vendorBillTile(loggedInId, ts, sig);
+      if (has(8)) tilesHtml += vendorBillTile(loggedInId, ts, legacySign(loggedInId,ts));
       if (has(9)) tilesHtml += inboundShipmentTile(loggedInId, ts, sig);
+      if (has(11)) tilesHtml += inboundShipmentTile(loggedInId, ts, sig,true);
 
       // Always show Update Profile
       tilesHtml += `
@@ -223,14 +232,15 @@ function (ui, search, log, crypto, record, runtime) {
 
     // ---------------- PROFILE (GET/POST) ----------------
     if (view === 'profile') {
+      if (!verify(params.empid,params.ts,params.sig)) {context.response.write('Please log in again.');return;}
       if (isGET) {
         const empid = params.empid || '';
         const ts = params.ts || Date.now().toString();
-        const sig = params.sig || sign(empid, ts);
+        const sig = params.sig;
 
         html += `
           <div class="profile-container">
-            <img class="logo" src="https://4975346.app.netsuite.com/core/media/media.nl?id=4770&c=4975346&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
+            <img class="logo" src="https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=4770&c=4975346_SB1&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
             <h2>Update Profile</h2>
             <form method="POST" id="pwForm">
               <input type="hidden" name="view" value="profile" />
@@ -269,7 +279,7 @@ function (ui, search, log, crypto, record, runtime) {
         if (action === 'changepw') {
           const empid = params.empid;
           const ts = params.ts || Date.now().toString();
-          const sig = params.sig || sign(empid, ts);
+          const sig = params.sig;
 
           const oldpw = (params.oldpw || '').trim();
           const newpw = (params.newpw || '').trim();
@@ -304,7 +314,7 @@ function (ui, search, log, crypto, record, runtime) {
           if (err) {
             html += `
               <div class="profile-container">
-                <img class="logo" src="https://4975346.app.netsuite.com/core/media/media.nl?id=4770&c=4975346&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
+                <img class="logo" src="https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=4770&c=4975346_SB1&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
                 <h2>Update Profile</h2>
                 <div class="msg error">${err}</div>
                 <form method="POST" id="pwForm">
@@ -346,7 +356,7 @@ function (ui, search, log, crypto, record, runtime) {
               });
               html += `
                 <div class="profile-container">
-                  <img class="logo" src="https://4975346.app.netsuite.com/core/media/media.nl?id=4770&c=4975346&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
+                  <img class="logo" src="https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=4770&c=4975346_SB1&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
                   <h2>Update Profile</h2>
                   <div class="msg success">Password updated successfully.</div>
                   <a class="link-btn" href="${currentUrl + joiner}empid=${encodeURIComponent(empid)}&ts=${ts}&sig=${sig}">← Back to Dashboard</a>
@@ -356,7 +366,7 @@ function (ui, search, log, crypto, record, runtime) {
               log.error('submitFields password update error', e);
               html += `
                 <div class="profile-container">
-                  <img class="logo" src="https://4975346.app.netsuite.com/core/media/media.nl?id=4770&c=4975346&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
+                  <img class="logo" src="https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=4770&c=4975346_SB1&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
                   <h2>Update Profile</h2>
                   <div class="msg error">Failed to update password.</div>
                   <a class="link-btn" href="${currentUrl + joiner}empid=${encodeURIComponent(empid)}&ts=${ts}&sig=${sig}">← Back to Dashboard</a>
@@ -389,7 +399,7 @@ function (ui, search, log, crypto, record, runtime) {
 
       const empSearch = search.create({
         type: search.Type.EMPLOYEE,
-        filters: [['email','is',email]],
+        filters: [['email','is',email],'AND',['isinactive','is','F']],
         columns: ['internalid', 'custentity_mi_price_level', 'custentity_external_portal_access']
       });
 
@@ -435,13 +445,13 @@ function (ui, search, log, crypto, record, runtime) {
 
         
 
-        const urlItemInventory  = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2107&deploy=1&compid=4975346&ns-at=AAEJ7tMQCF0_DxXiMjqflLLzgpO9FsliNEe7-SwDzKCWE2BzC-4&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlPriceChange    = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2311&deploy=1&compid=4975346&ns-at=AAEJ7tMQL9UOA94WkZJa9hx-tE5vj4RGzOoM-JVdXqNbMHypnes&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlMIReorder3     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2108&deploy=1&compid=4975346&ns-at=AAEJ7tMQmJxVsovhMpsEMUF39xnBuyMwWM4G2T7SnvA62twq8hg&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlMIReorder4     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2108&deploy=1&compid=4975346&ns-at=AAEJ7tMQmJxVsovhMpsEMUF39xnBuyMwWM4G2T7SnvA62twq8hg&type=4&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlPlannedPO5     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2313&deploy=1&compid=4975346&ns-at=AAEJ7tMQw0WmH41Gs02OQcTCXn0VTpmqW6ShNtGIxBftDD0rD7c&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlPlannedPO6     = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2520&deploy=1&compid=4975346&ns-at=AAEJ7tMQVziJF1qjHHrnbuPycJ3uz76kG7ifpvym_jIq-Whr50U&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
-        const urlAvailTool      = `https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2644&deploy=1&compid=4975346&ns-at=AAEJ7tMQZ1fX7Js6L66rPn3Jy3YA_j6ntOznzRLSRFWZPZhUQCc&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}`;
+        const urlItemInventory  = `${toolUrl(2107)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlPriceChange    = `${toolUrl(2311)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlMIReorder3     = `${toolUrl(2108)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlMIReorder4     = `${toolUrl(2108)}&type=4&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlPlannedPO5     = `${toolUrl(2313)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlPlannedPO6     = `${toolUrl(2520)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
+        const urlAvailTool      = `${toolUrl(2644)}&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${legacySign(loggedInId,ts)}`;
 
         const svgInv = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.5"/><path d="M3 9h18M8 13h4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
         const svgPrice = `<svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 12a8 8 0 1 0 16 0" stroke="currentColor" stroke-width="1.5"/><path d="M12 6v12M9 9h6M9 15h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
@@ -464,8 +474,9 @@ function (ui, search, log, crypto, record, runtime) {
           <div class="tile"><a class="tile-link" href="${urlPlannedPO6}" target="_blank" rel="noopener"><div class="tile-hero po">${svgPO}</div><div class="tile-body"><p class="tile-title">Planned PO Approval (Basic)</p><p class="tile-desc">Review and approve planned purchase orders.</p></div></a></div>`;
         if (has(7)) tilesHtml += `
           <div class="tile"><a class="tile-link" href="${urlAvailTool}" target="_blank" rel="noopener"><div class="tile-hero po">${svgAvail}</div><div class="tile-body"><p class="tile-title">Item Availability Tool</p><p class="tile-desc">Check available-to-promise, on-order, and commited status by item.</p></div></a></div>`;
-        if (has(8)) tilesHtml += vendorBillTile(loggedInId, ts, sig);
+        if (has(8)) tilesHtml += vendorBillTile(loggedInId, ts, legacySign(loggedInId,ts));
       if (has(9)) tilesHtml += inboundShipmentTile(loggedInId, ts, sig);
+      if (has(11)) tilesHtml += inboundShipmentTile(loggedInId, ts, sig,true);
         tilesHtml += `
           <div class="tile">
             <a class="tile-link" href="${currentUrl + joiner}view=profile&empid=${encodeURIComponent(loggedInId)}&ts=${ts}&sig=${sig}">
@@ -491,7 +502,7 @@ function (ui, search, log, crypto, record, runtime) {
     if (showLogin && view !== 'profile') {
       html += `
         <div class="login-container">
-          <img class="logo" src="https://4975346.app.netsuite.com/core/media/media.nl?id=4770&c=4975346&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
+          <img class="logo" src="https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=4770&c=4975346_SB1&h=sGvHCgrcrHMJzoZjmKF-9Og7Y_nEEncIbLigVYoLtPhS1CXd" alt="Logo" />
           <h2>Log In</h2>
           <form method="POST">
             <label for="email">Email</label>
