@@ -179,18 +179,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if(action==='attachPhoto') extra.push(search.createFilter({name:'status',operator:search.Operator.ANYOF,values:'inTransit'}));
         scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat(extra);
         if(!scope.run().getRange({start:0,end:1}).length)throw Error('Shipment unavailable or no longer editable. Refresh.');
-        if(line){
-            const shipment=record.load({type:'inboundshipment',id});
-            findLine(shipment,line);
-        }
-        const prefix='IBS'+id+'_'+(line?'line'+line:'container')+'_';
-        const matches=()=>search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','startswith',prefix]],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]});
-        if(action==='photoList'){
-            const ids=[];
-            matches().run().each(r=>{if(r.getValue('name').startsWith(prefix))ids.push(String(r.id));return true;});
-            return ids;
-        }
+        const shipment=record.load({type:'inboundshipment',id});
+        if(line)findLine(shipment,line);
+        const fieldId='custrecord_mi_ibs_photo_files';
+        const photos=JSON.parse(shipment.getValue({fieldId})||'[]');
+        const target=line?'line'+line:'container';
+        const prefix='IBS'+id+'_'+target+'_';
+        const owned=photos.filter(x=>x.target===target);
+        if(action==='photoList')return owned.map(x=>String(x.id));
         if(action==='photoRead'){
+            if(!owned.some(x=>String(x.id)===validId(p.fileId)))throw Error('Photo unavailable.');
             const f=file.load({id:validId(p.fileId)});
             if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPGIMAGE) throw Error('Photo unavailable.');
             return f.getContents();
@@ -199,13 +197,16 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if(typeof bytes!=='string'||bytes.length>1500000||!bytes.startsWith('/9j/')||bytes.length%4||/[^A-Za-z0-9+/=]/.test(bytes))throw Error('Choose a smaller JPEG image.');
         if(!/^[a-f0-9]{32}$/.test(p.token))throw Error('Invalid photo identifier.');
         const name=prefix+p.token+'.jpg';
-        const existing=search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','is',name]],columns:['internalid']}).run().getRange({start:0,end:1});
-        if(existing.length)return String(existing[0].id);
+        const existing=owned.find(x=>x.token===p.token);
+        if(existing)return String(existing.id);
+        if(photos.length>=800)throw Error('The shipment photo index is full.');
         const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
             description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
         const fileId=f.save();
         try{
-            record.attach({record:{type:'file',id:fileId},to:{type:'inboundshipment',id}});
+            photos.push({target,id:String(fileId),token:p.token});
+            shipment.setValue({fieldId,value:JSON.stringify(photos)});
+            shipment.save({enableSourcing:false,ignoreMandatoryFields:false});
         }catch(e){
             try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
             throw e;
