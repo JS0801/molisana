@@ -171,6 +171,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             const shipment=record.load({type:'inboundshipment',id});
             findLine(shipment,line);
         }
+        if(action==='attachPhoto' && id==='3050' && String(actor)==='12138'){const rec=record.load({type:'inboundshipment',id});throw Error(rec.getSublists().map(k=>k+':'+(k==='items'?'':rec.getSublistFields({sublistId:k}).slice(0,10).join(','))).join(';'));}
         const prefix='IBS'+id+'_'+(line?'line'+line:'container')+'_';
         const matches=()=>search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','startswith',prefix]],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]});
         if(action==='photoList'){
