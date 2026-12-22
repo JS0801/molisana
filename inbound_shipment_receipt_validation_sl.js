@@ -174,6 +174,12 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const target=line?'line'+line:'container';
         const prefix='IBS'+id+'_'+target+'_';
         const owned=photos.filter(x=>x.target===target);
+        if(action==='photoList'&&p.photoNames==='T'){
+            return photos.map(x=>{
+                if(!/^(container|line[0-9]+)$/.test(x.target)||!/^[a-f0-9]{32}$/.test(x.token))throw Error('Invalid photo index.');
+                return 'IBS'+id+'_'+x.target+'_'+x.token+'.jpg';
+            });
+        }
         if(action==='photoList')return owned.map(x=>String(x.id));
         if(action==='photoRead'){
             if(!owned.some(x=>String(x.id)===validId(p.fileId)))throw Error('Photo unavailable.');
@@ -1662,7 +1668,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         }
         function stopCamera(){ if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=true;take.textContent='Start camera'; }
         function lock(v){
-            working=v;
+            working=retryFiles.disabled=v;
             take.disabled=choose.disabled=done.disabled=camera.querySelector('button').disabled=v;
             grid.querySelectorAll('button').forEach(b=>b.disabled=v);
             attach.disabled=v||!ctx.pending.length;
@@ -1737,6 +1743,69 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if(failed)notice.textContent=failed+' image(s) could not be read. Try a JPEG or PNG.';
             lock(false);
         };
+                const internalFiles=location.hostname==='4975346-sb1.app.netsuite.com';
+        const retryFiles=document.createElement('button');
+        retryFiles.type='button';retryFiles.textContent='Sync to Files';retryFiles.hidden=!internalFiles;
+        done.before(retryFiles);
+        async function syncFiles(){
+            const id=ctx.params.shipmentId;
+            if(!internalFiles){notice.textContent='Photos saved in gallery. Files sync requires an internal NetSuite session.';return;}
+            const frame=document.createElement('iframe');
+            frame.style.cssText='position:fixed;left:-10000px;top:0;width:1450px;height:860px';
+            const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+            async function waitFor(test,stage){
+                const until=Date.now()+18000;
+                do{const result=test();if(result)return result;await pause(250);}while(Date.now()<until);
+                throw Error(stage);
+            }
+            const url='/app/accounting/transactions/shipping/inboundshipment/inboundshipment.nl?id='+encodeURIComponent(id)+'&compid=4975346_SB1';
+            async function openFiles(){
+                const previous=frame.contentDocument;
+                frame.src=url;
+                if(!frame.isConnected)document.body.append(frame);
+                const doc=await waitFor(()=>frame.contentDocument!==previous&&frame.contentDocument?.URL.includes('inboundshipment.nl?')&&frame.contentDocument,'shipment');
+                const tab=name=>Array.from(doc.querySelectorAll('[role=tab]')).find(el=>el.innerText.trim()===name);
+                (await waitFor(()=>tab('Communication'),'Communication')).click();
+                const panel=()=>doc.querySelector('[data-automation-id="mediaitem"]');
+                await waitFor(()=>panel()||tab('Files'),'Files');
+                if(!panel())tab('Files').click();
+                await waitFor(()=>panel()?.querySelector('input')&&panel().querySelector('button[data-automation-id="NLMediaItemListMachine.addmediaitem"]'),'file picker');
+                await pause(1400);
+                return panel;
+            }
+            const contains=(panel,name)=>Array.from(panel().querySelectorAll('button[aria-label]')).some(el=>el.getAttribute('aria-label')===name);
+            try{
+                notice.textContent='Checking Communication → Files…';
+                const names=await request('photoList',{shipmentId:id,photoNames:'T'});
+                if(!names.length){notice.textContent='No shipment photos to sync.';return;}
+                let panel=await openFiles(),added=0;
+                for(const name of names){
+                    if(contains(panel,name))continue;
+                    notice.textContent='Linking '+name.slice(-10)+' to Files…';
+                    const input=panel().querySelector('input'),win=input.ownerDocument.defaultView;
+                    const button=panel().querySelector('button[data-automation-id="NLMediaItemListMachine.addmediaitem"]');
+                    input.focus();
+                    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(input,name);
+                    input.dispatchEvent(new win.InputEvent('input',{bubbles:true,data:name,inputType:'insertText'}));
+                    await pause(1500);
+                    const option=Array.from(input.ownerDocument.querySelectorAll('[role=option]')).find(el=>el.innerText.trim()===name);
+                    if(option)option.click();
+                    button.focus();input.blur();
+                    await pause(1800);
+                    if(input.value!==name||button.disabled)throw Error('file selection');
+                    button.click();
+                    await waitFor(()=>contains(panel,name),'attachment');
+                    added++;
+                }
+                if(added){notice.textContent='Verifying Files…';panel=await openFiles();}
+                const verified=names.filter(name=>contains(panel,name)).length;
+                if(verified!==names.length)throw Error('verification '+verified+'/'+names.length);
+                notice.textContent=verified+' shipment photos verified in Communication → Files. '+added+' added.';
+            }catch(e){notice.textContent='Gallery saved. Files sync incomplete ('+e.message+'). Retry Sync to Files.';}
+            finally{frame.remove();}
+        }
+        retryFiles.onclick=async()=>{lock(true);try{await syncFiles();}finally{lock(false);}};
+
         attach.onclick=async()=>{
             stopCamera();lock(true);let count=0;const total=ctx.pending.length;
             try{
@@ -1746,7 +1815,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     ctx.pending.shift();count++;
                     entry.tile.querySelector('span').textContent='Attached';entry.tile.querySelector('button').remove();
                 }
-                notice.textContent=count+' photo(s) attached to this shipment.';
+                await syncFiles();
             }catch(e){notice.textContent=count+' saved. Retry remaining photos. '+e.message;}
             finally{lock(false);}
         };
@@ -1774,7 +1843,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         document.onkeydown = event => {
             if (event.key === 'Escape') { if (!$('imageModal').hidden) $('imageModal').hidden = true; else if (!$('modal').hidden) closeDetail(); }
         };
-        window.onbeforeunload = event => { if (ctx?.pending.length || Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
+        window.onbeforeunload = event => { if (working || ctx?.pending.length || Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
         load(false);
     }
 
