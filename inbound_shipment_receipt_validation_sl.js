@@ -1151,10 +1151,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                     '</th></tr><tr><th>Item / instructions</th><th>PO / receiving location</th><th>Expected</th><th>Pallets</th><th>Received</th><th>Remaining</th></tr></thead>' +
                     '<tbody>' + rows.join('') + '</tbody></table><div class="rc-sign"><span>Received by</span><span>Date</span><span>Signature</span></div></article>';
             }).join('');
-            try { if (new URLSearchParams(location.search).get('custparam_receipt_preview')==='Y' && !location.hostname.includes('extforms')) {
-const blob = new Blob(['<!doctype html><meta charset="UTF-8"><style>'+Array.from(document.querySelectorAll('style')).map(e=>e.textContent).join('\n')+'</style><main>'+printArea.outerHTML+'</main>'],{type:'text/html'});
-const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='SB1-Admin-receipt.html';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-} else window.print(); } finally { printArea.innerHTML = ''; }
+            try { window.print(); } finally { printArea.innerHTML = ''; }
         }
 
         function cnContainerValues(shipment, column) {
