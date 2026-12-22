@@ -180,7 +180,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         }
         if(action==='photoRead'){
             const f=file.load({id:validId(p.fileId)});
-            if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPG) throw Error('Photo unavailable.');
+            if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPGIMAGE) throw Error('Photo unavailable.');
             return f.getContents();
         }
         const bytes=p.jpeg;
@@ -189,7 +189,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const name=prefix+p.token+'.jpg';
         const existing=search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','is',name]],columns:['internalid']}).run().getRange({start:0,end:1});
         if(existing.length)return String(existing[0].id);
-        const f=file.create({name,fileType:file.Type.JPG,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
+        const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
             description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
         const fileId=f.save();
         try{
