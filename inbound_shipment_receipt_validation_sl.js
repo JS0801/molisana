@@ -644,11 +644,7 @@ function itemRules(itemId) {
     function writeAssignments(shipment, index, rows, detail) {
         if (!rows.length) {
             if (shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index})) {
-                const opts={sublistId:'items',fieldId:'inventorydetail',line:index};
-                shipment.removeSublistSubrecord(opts);
-                shipment.setSublistValue({...opts,value:''});
-                const memo={sublistId:'items',fieldId:ITEM_MEMO_FIELD,line:index};
-                shipment.setSublistValue({...memo,value:shipment.getSublistValue(memo)||''});
+                shipment.removeSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
             }
             return;
         }
