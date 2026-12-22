@@ -145,7 +145,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if (action === 'list') result = readSearch(context.request.parameters);
+            if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
+            else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
                 const payload = JSON.parse(context.request.body || '{}');
                 validateView2Changes(payload);
@@ -168,6 +170,50 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     }
 
     // Load the configured search; keep its existing filters and column labels.
+    const PHOTO_FOLDER=506083;
+    function shipmentPhotos(action,p,actor) {
+        if(runtime.accountId.toUpperCase()!=='4975346_SB1') throw Error('Check photo storage configuration.');
+        const id=validId(p.shipmentId),line=p.lineId?validId(p.lineId):'';
+        const scope=search.load({id:SEARCH_ID});
+        const extra=[search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id})];
+        if(action==='attachPhoto') extra.push(search.createFilter({name:'status',operator:search.Operator.ANYOF,values:'inTransit'}));
+        scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat(extra);
+        if(!scope.run().getRange({start:0,end:1}).length)throw Error('Shipment unavailable or no longer editable. Refresh.');
+        if(line){
+            const shipment=record.load({type:'inboundshipment',id});
+            findLine(shipment,line);
+        }
+        const prefix='IBS'+id+'_'+(line?'line'+line:'container')+'_';
+        const matches=()=>search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','startswith',prefix]],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]});
+        if(action==='photoList'){
+            const ids=[];
+            matches().run().each(r=>{if(r.getValue('name').startsWith(prefix))ids.push(String(r.id));return true;});
+            return ids;
+        }
+        if(action==='photoRead'){
+            const f=file.load({id:validId(p.fileId)});
+            if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPG) throw Error('Photo unavailable.');
+            return f.getContents();
+        }
+        const bytes=p.jpeg;
+        if(typeof bytes!=='string'||bytes.length>1500000||!bytes.startsWith('/9j/')||bytes.length%4||/[^A-Za-z0-9+/=]/.test(bytes))throw Error('Choose a smaller JPEG image.');
+        if(!/^[a-f0-9]{32}$/.test(p.token))throw Error('Invalid photo identifier.');
+        const name=prefix+p.token+'.jpg';
+        const existing=search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','is',name]],columns:['internalid']}).run().getRange({start:0,end:1});
+        if(existing.length)return String(existing[0].id);
+        const f=file.create({name,fileType:file.Type.JPG,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
+            description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
+        const fileId=f.save();
+        try{
+            record.attach({record:{type:'file',id:fileId},to:{type:'inboundshipment',id}});
+        }catch(e){
+            try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
+            throw e;
+        }
+        log.audit({title:'IBS photo attached',details:{id,line,fileId,actor}});
+        return String(fileId);
+    }
+
     function readSearch(filters = {}) {
         const searchId = SEARCH_ID;
         const saved = search.load({id: searchId});
@@ -842,7 +888,7 @@ const identity = row => JSON.stringify([
     }
 
     function styles() {
-        return `#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
+        return `#cameraDialog{width:min(540px,88vw);max-height:85vh;overflow:auto;padding:18px;color:#142d48}#cameraDialog video[hidden],#cameraDialog button[hidden]{display:none!important}#cameraDialog video{max-height:32vh!important;width:100%}.pic-head,.pic-tools{display:flex;align-items:center;gap:10px;margin:10px 0}.pic-head{justify-content:space-between;font-size:16px}.pic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px;max-height:40vh;overflow:auto}.pic-grid>div{background:#f2f6fb;padding:7px;border-radius:8px}.pic-grid img{width:100%;height:108px;object-fit:contain;cursor:zoom-in;display:block}.pic-grid>div:has(.zoom){grid-column:1/-1}.pic-grid img.zoom{height:auto;cursor:zoom-out}.pic-grid button{font-size:11px;padding:3px;margin-left:6px}.pic-grid span{color:#295977;font-size:12px}#attachPhotos{background:#185fba;color:white}#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
 @page{size:letter portrait;margin:12mm 11mm}
 body:has(#print-receipts:not(:empty)){background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}
@@ -1247,6 +1293,7 @@ footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;
                             return cell([value]) + (label ? '<br><span class="eta-weeks">' + escape(label) + '</span>' : '');
                         }).join('<br>') + '</td>';
                     }
+                    if(c.name==='custrecord_conatiner_images')return '<td>'+cell(s.cells[c.key])+photoButton(key(s.id,'container'),s.editable)+'</td>';
                     return '<td>' + cell(s.cells[c.key]) + '</td>';
                 }).join('') + '</tr>';
                 if (expanded.has(s.id)) {
@@ -1255,14 +1302,7 @@ footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
                             if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346_SB1&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346_SB1&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
-                            if (c.name === 'custitem_atlas_item_image') {
-                                const k = key(s.id,l.id), photo = photos.get(k);
-                                return '<td>' + cell(l.cells[c.key]) + '<div class="photo-controls">' +
-                                    (photo ? '<img class="thumb" alt="Temporary preview" data-image="' + escape(photo) + '" src="' + escape(photo) + '">' : '') +
-                                    '<button type="button" data-camera="' + escape(k) + '" title="' + (photo ? 'Retake photo' : 'Camera') + '" aria-label="' + (photo ? 'Retake photo' : 'Camera') + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg></button>' +
-                                    (photo ? '<button data-discard="' + escape(k) + '" title="Remove photo" aria-label="Remove photo">&times;</button>' : '') +
-                                    '</div></td>';
-                            }
+                            if(c.name==='custitem_atlas_item_image')return '<td>'+cell(l.cells[c.key])+photoButton(key(s.id,l.id),s.editable)+'</td>';
                             if (c.name === 'custrecord_mi_label_instructions') {
                                 const original = ((l.cells[c.key] || [])[0] || {}).value || '';
                                 return '<td>' + escape(original || l.purchaseMemo) + '</td>';
@@ -1559,73 +1599,114 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             });
             render();
         };
-        const photos = new Map();
-        const picker = document.createElement('input');
-        picker.type = 'file';
-        picker.accept = 'image/*';
-        picker.setAttribute('capture','environment');
-        picker.hidden = true;
-        const camera = document.createElement('dialog');
-        camera.id = 'cameraDialog';
-        camera.innerHTML = '<strong>Temporary item photo</strong><p>Preview only. Nothing will be uploaded.</p>' +
-            '<video autoplay muted playsinline></video><p role="status"></p><button disabled>Capture</button> <button>Choose photo</button> <button>Cancel</button>';
-        document.body.append(picker,camera);
-        const video = camera.querySelector('video');
-        const [capture,choose,cancel] = camera.querySelectorAll('button');
-        const notice = camera.querySelector('[role=status]');
-        let photoKey, generation = 0;
-        function stopVideo() {
-            generation++;
-            if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
-            video.srcObject = null;
-            capture.disabled = true;
+        const camera=document.createElement('dialog');
+        camera.id='cameraDialog';
+        camera.innerHTML='<div class="pic-head"><strong></strong><button type="button" aria-label="Close photos">×</button></div>'+
+            '<video autoplay muted playsinline hidden></video><div class="pic-tools"><button type="button" id="takePhoto">Start camera</button><button type="button" id="pickPhoto">Choose photos</button></div>'+
+            '<input type="file" accept="image/*" multiple hidden><p role="status"></p><div class="pic-grid"></div>'+
+            '<div class="pic-tools"><button type="button" id="attachPhotos" disabled>Attach photos</button><button type="button" id="donePhotos">Done</button></div>';
+        document.body.append(camera);
+        const picker=camera.querySelector('input'), video=camera.querySelector('video'), notice=camera.querySelector('[role=status]'),grid=camera.querySelector('.pic-grid');
+        const take=$('takePhoto'),choose=$('pickPhoto'),attach=$('attachPhotos'),done=$('donePhotos');
+        let ctx=null,working=false;
+        function photoButton(k,editable) {
+            return '<div class="photo-controls"><button type="button" data-camera="'+escape(k)+'" title="Photos" aria-label="'+(k.endsWith(':container')?'Container':'Item')+' photos" data-can-add="'+(editable?'1':'0')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h5l2-3h4l2 3h5v15H3z"/><circle cx="12" cy="13" r="4"/></svg></button></div>';
         }
-        function discard(k) {
-            if (photos.has(k)) URL.revokeObjectURL(photos.get(k));
-            photos.delete(k);
+        function stopCamera(){ if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=true;take.textContent='Start camera'; }
+        function lock(v){
+            working=v;
+            take.disabled=choose.disabled=done.disabled=camera.querySelector('button').disabled=v;
+            grid.querySelectorAll('button').forEach(b=>b.disabled=v);
+            attach.disabled=v||!ctx.pending.length;
+            attach.textContent='Attach photos'+(ctx.pending.length?' ('+ctx.pending.length+')':'');
         }
-        function preview(k,file) {
-            if (!file || !file.type.startsWith('image/')) return;
-            const href = URL.createObjectURL(file);
-            const img = new Image();
-            img.onload = () => { discard(k); photos.set(k,href); render(); };
-            img.onerror = () => { URL.revokeObjectURL(href); message('Cannot preview that photo. Try a JPEG or PNG.'); };
-            img.src = href;
-        }
-        picker.onchange = () => { preview(photoKey,picker.files[0]); picker.value = ''; };
-        camera.onclose = stopVideo;
-        window.addEventListener('pagehide', () => { if (camera.open) camera.close(); stopVideo(); });
-        cancel.onclick = () => camera.close();
-        choose.onclick = () => { camera.close(); picker.click(); };
-        video.onloadedmetadata = () => { capture.disabled = !video.videoWidth; };
-        capture.onclick = () => {
-            if (!video.videoWidth) return;
-            const canvas = document.createElement('canvas'), k = photoKey;
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            canvas.getContext('2d').drawImage(video,0,0);
-            canvas.toBlob(file => preview(k,file),'image/jpeg',0.9);
-            camera.close();
-        };
-        async function openCamera(k) {
-            photoKey = k;
-            const current = ++generation;
-            notice.textContent = 'Waiting for camera access…';
-            camera.showModal();
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
-                if (!camera.open || generation !== current) { stream.getTracks().forEach(t => t.stop()); return; }
-                video.srcObject = stream;
-                notice.textContent = '';
-            } catch (_) {
-                if (current === generation) notice.textContent = 'Camera unavailable. Choose a photo or allow camera access.';
+        function card(src,label,entry){
+            const tile=document.createElement('div'),img=new Image(),cap=document.createElement('span');
+            img.src=src;img.alt=label;img.onclick=()=>img.classList.toggle('zoom');
+            cap.textContent=label;tile.append(img,cap);
+            if(entry){
+                const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';
+                remove.onclick=()=>{if(!working){ctx.pending=ctx.pending.filter(x=>x!==entry);tile.remove();lock(false);}};
+                tile.append(remove);entry.tile=tile;
             }
+            grid.prepend(tile);
         }
+        function closePhotos(e){
+            if(e)e.preventDefault();
+            if(working||ctx.pending.length&&!confirm('Discard unattached photos?'))return;
+            stopCamera();camera.close();ctx=null;grid.replaceChildren();
+        }
+        done.onclick=camera.querySelector('button').onclick=camera.oncancel=closePhotos;
+        window.addEventListener('pagehide',stopCamera);
+        async function openCamera(k,canAdd){
+            const [shipmentId,line]=k.split(':'),lineId=line==='container'?'':line;
+            const s=data.shipments.find(x=>String(x.id)===shipmentId);
+            const session=ctx={params:{shipmentId,lineId},pending:[]};
+            camera.querySelector('strong').textContent=(lineId?'Item line '+lineId:'Container')+' photos · '+shipmentId;
+            choose.hidden=take.hidden=attach.hidden=!canAdd||!s||!s.editable;
+            grid.replaceChildren();notice.textContent='Loading photos…';lock(false);camera.showModal();
+            try{
+                const ids=await request('photoList',session.params);
+                if(ctx!==session)return;
+                notice.textContent=ids.length?ids.length+' attached':'No photos attached yet.';
+                for(const fileId of ids){
+                    if(ctx!==session)return;
+                    const jpeg=await request('photoRead',{...session.params,fileId});
+                    if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Attached');
+                }
+            }catch(e){if(ctx===session)notice.textContent='Could not load photos. '+e.message;}
+        }
+        function stagePhoto(image,width,height){
+            const canvas=document.createElement('canvas'),scale=Math.min(1,1600/Math.max(width,height));
+            canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+            const g=canvas.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,canvas.width,canvas.height);g.drawImage(image,0,0,canvas.width,canvas.height);
+            let src=canvas.toDataURL('image/jpeg',0.84);
+            if(src.length>1500000)src=canvas.toDataURL('image/jpeg',0.58);
+            if(src.length>1500000)throw Error('Photo too large. Choose a smaller image.');
+            const token=Array.from(window.crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+            const entry={token,jpeg:src.split(',')[1]};
+            ctx.pending.push(entry);card(src,'Ready',entry);notice.textContent='Review your photos, then attach them.';
+        }
+        take.onclick=async()=>{
+            const current=ctx;
+            try{
+                if(video.srcObject){if(video.videoWidth)stagePhoto(video,video.videoWidth,video.videoHeight);lock(false);return;}
+                const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+                if(ctx!==current){stream.getTracks().forEach(t=>t.stop());return;}
+                video.srcObject=stream;video.hidden=false;take.textContent='Capture';notice.textContent='Capture as many photos as needed.';
+            }catch(e){notice.textContent='Camera unavailable. Choose photos or allow camera access.';}
+        };
+        choose.onclick=()=>picker.click();
+        picker.onchange=async()=>{
+            const files=Array.from(picker.files);picker.value='';lock(true);let failed=0;
+            for(const f of files){
+                const src=URL.createObjectURL(f);
+                try{
+                    if(!f.type.startsWith('image/')||f.type==='image/svg+xml')throw Error();
+                    const img=new Image();img.src=src;await img.decode();stagePhoto(img,img.naturalWidth,img.naturalHeight);
+                }catch(_){failed++;}finally{URL.revokeObjectURL(src);}
+            }
+            if(failed)notice.textContent=failed+' image(s) could not be read. Try a JPEG or PNG.';
+            lock(false);
+        };
+        attach.onclick=async()=>{
+            stopCamera();lock(true);let count=0;const total=ctx.pending.length;
+            try{
+                while(ctx.pending.length){
+                    const entry=ctx.pending[0];notice.textContent='Attaching '+(count+1)+' of '+total+'…';
+                    await request('attachPhoto',{}, {...ctx.params,token:entry.token,jpeg:entry.jpeg});
+                    ctx.pending.shift();count++;
+                    entry.tile.querySelector('span').textContent='Attached';entry.tile.querySelector('button').remove();
+                }
+                notice.textContent=count+' photo(s) attached to this shipment.';
+            }catch(e){notice.textContent=count+' saved. Retry remaining photos. '+e.message;}
+            finally{lock(false);}
+        };
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
             if (button && !busy) {
-                if (button.dataset.camera) openCamera(button.dataset.camera);
-                if (button.dataset.discard) { discard(button.dataset.discard); render(); }
+                if (button.dataset.camera) openCamera(button.dataset.camera,button.dataset.canAdd==='1');
+
                 if (button.dataset.expand) { const id = button.dataset.expand; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
                 if (button.dataset.detail) { const ids = button.dataset.detail.split(':'); openDetail(ids[0],ids[1]); }
             }
@@ -1645,7 +1726,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         document.onkeydown = event => {
             if (event.key === 'Escape') { if (!$('imageModal').hidden) $('imageModal').hidden = true; else if (!$('modal').hidden) closeDetail(); }
         };
-        window.onbeforeunload = event => { if (Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
+        window.onbeforeunload = event => { if (ctx?.pending.length || Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
         load(false);
     }
 
