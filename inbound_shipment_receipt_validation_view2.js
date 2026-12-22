@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
-(search, record, runtime, url, file, log, format, crypto, encode) => {
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode','N/cache'],
+(search, record, runtime, url, file, log, format, crypto, encode, cache) => {
     const TITLE = 'Inbound Shipment Receipt Validation (Regular)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
@@ -73,16 +73,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const anonymous = ['', '0', '-4', 'null', 'undefined'].includes(userId.trim());
         const external = externalUrl || anonymous;
         if (!external) return hasView2Access(context,userId) ? {userId,external:false} : null;
-        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_ibs_view2_secret'}));
         const empid = text(p.empid), ts = text(p.ts), sig = text(p.sig);
         const age = Date.now() - Number(ts);
-        let valid = !!secret && /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
+        let valid = /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
             Number.isSafeInteger(Number(ts)) && age >= 0 && age <= TOKEN_TTL_MS;
-        if (valid) {
-            const hash = crypto.createHash({algorithm:crypto.HashAlg.SHA256});
-            hash.update({input:empid + '|' + ts + '|' + secret});
-            valid = hash.digest({outputEncoding:encode.Encoding.HEX}) === sig;
-        }
+        if (valid) valid = cache.getCache({name:'mi_sb1_ibs_portal_v1',scope:cache.Scope.PUBLIC}).get({key:'ibs_'+sig}) === empid+'|'+ts;
         if (!valid) {
             denyAccess(context, 'Session expired or login required. Please log in again.', true);
             return null;
@@ -128,7 +123,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const script = runtime.getCurrentScript();
         const endpoint = url.resolveScript({scriptId:script.id, deploymentId:script.deploymentId});
         if (!session.external) return endpoint;
-        const externalUrl = text(script.getParameter({name:'custscript_ibs_view2_external_url'}));
+        const externalUrl = 'https://4975346-sb1.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=4162&deploy=1&compid=4975346_SB1&ns-at=AAEJ7tMQ4VPuRkFSli9ZqL-TB1IuXoCHU9QV5435VzEI7TR9OXw';
         if (!/^https:\/\/4975346-sb1\.extforms\.netsuite\.com\/app\/site\/hosting\/scriptlet\.nl\?/.test(externalUrl) ||
             !externalUrl.includes('ns-at=') || /[?&]script=(3495|2110)(?:&|$)/.test(externalUrl)) {
             throw Error('The Regular portal URL is not configured.');
