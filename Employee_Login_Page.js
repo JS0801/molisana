@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/ui/serverWidget', 'N/search', 'N/log', 'N/crypto', 'N/record', 'N/runtime','N/cache','N/crypto/random','N/url'],
-function (ui, search, log, crypto, record, runtime, cache, random, url) {
+define(['N/ui/serverWidget', 'N/search', 'N/log', 'N/crypto', 'N/record', 'N/runtime','N/cache','N/crypto/random','N/url','N/encode'],
+function (ui, search, log, crypto, record, runtime, cache, random, url, encode) {
 
   function onRequest(context) {
     const isGET = context.request.method === 'GET';
@@ -21,7 +21,7 @@ function (ui, search, log, crypto, record, runtime, cache, random, url) {
     function legacySign(empid, ts) {
       const h = crypto.createHash({ algorithm: crypto.HashAlg.SHA256 });
       h.update({ input: empid + '|' + ts + '|' + SECRET });
-      return h.digest({ outputEncoding: crypto.Encoding.HEX });
+      return h.digest({ outputEncoding: encode.Encoding.HEX });
     }
     function toolUrl(id){try{return url.resolveScript({scriptId:id,deploymentId:1,returnExternalUrl:true});}catch(e){return currentUrl;}}
     const sessions=cache.getCache({name:'mi_sb1_ibs_portal_v1',scope:cache.Scope.PUBLIC});
@@ -33,7 +33,7 @@ function (ui, search, log, crypto, record, runtime, cache, random, url) {
       return token;
     }
     function verify(empid, ts, sig) {
-      if (!empid || !ts || !sig) return false;
+      if (!/^[1-9][0-9]*$/.test(empid) || !/^[0-9]{13}$/.test(ts) || !/^[a-f0-9]{64}$/i.test(sig)) return false;
       if (Math.abs(Date.now() - parseInt(ts, 10)) > TOKEN_TTL_MS) return false;
       try { return sessions.get({key:'ibs_'+sig}) === String(empid)+'|'+ts; } catch (e) { log.error('verify token', e); return false; }
     }
