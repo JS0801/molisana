@@ -60,7 +60,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 
     // Shared employee portal session. Validate before every page, list and save request.
     const VIEW2_ACCESS_ID = '11';
-    const LOGIN_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo';
+    const LOGIN_URL = 'https://4975346-sb1.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346_SB1&ns-at=AAEJ7tMQVX_Q5HjPmHCAhrV_3bLC8hvfCGBtxMDWrxij4VwHn8Y';
     const TOKEN_TTL_MS = 30 * 60 * 1000;
 
     function authenticate(context) {
@@ -129,7 +129,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const endpoint = url.resolveScript({scriptId:script.id, deploymentId:script.deploymentId});
         if (!session.external) return endpoint;
         const externalUrl = text(script.getParameter({name:'custscript_ibs_view2_external_url'}));
-        if (!/^https:\/\/4975346\.extforms\.netsuite\.com\/app\/site\/hosting\/scriptlet\.nl\?/.test(externalUrl) ||
+        if (!/^https:\/\/4975346-sb1\.extforms\.netsuite\.com\/app\/site\/hosting\/scriptlet\.nl\?/.test(externalUrl) ||
             !externalUrl.includes('ns-at=') || /[?&]script=(3495|2110)(?:&|$)/.test(externalUrl)) {
             throw Error('The Regular portal URL is not configured.');
         }
@@ -1259,7 +1259,7 @@ footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;
                     s.lines.forEach(l => {
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
-                            if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
+                            if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346_SB1&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346_SB1&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
                             if (c.name === 'custitem_atlas_item_image') {
                                 const k = key(s.id,l.id), photo = photos.get(k);
                                 return '<td>' + cell(l.cells[c.key]) + '<div class="photo-controls">' +
