@@ -649,7 +649,8 @@ function itemRules(itemId) {
     function writeAssignments(shipment, index, rows, detail) {
         if (!rows.length) {
             if (shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index})) {
-                shipment.removeSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
+                const inv = shipment.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
+                for (let i = inv.getLineCount({sublistId:'inventoryassignment'}) - 1; i >= 0; i--) inv.removeLine({sublistId:'inventoryassignment',line:i});
             }
             return;
         }
