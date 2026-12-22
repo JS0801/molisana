@@ -171,7 +171,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             const shipment=record.load({type:'inboundshipment',id});
             findLine(shipment,line);
         }
-        if(action==='attachPhoto' && id==='3050' && String(actor)==='12138'){const rec=record.load({type:'inboundshipment',id});throw Error(rec.getSublistFields({sublistId:'mediaitem'}).join(',')+' '+rec.getFields().filter(k=>/media|file|attach/.test(k)).join(','));}
         const prefix='IBS'+id+'_'+(line?'line'+line:'container')+'_';
         const matches=()=>search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['name','startswith',prefix]],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]});
         if(action==='photoList'){
@@ -194,7 +193,12 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
         const fileId=f.save();
         try{
-            record.attach({record:{type:'file',id:fileId},to:{type:'inboundshipment',id}});
+            const rec=record.load({type:'inboundshipment',id});
+            const sublistId='mediaitem',line=rec.getLineCount({sublistId});
+            rec.setSublistValue({sublistId,fieldId:'id',line,value:fileId});
+            rec.save();
+            const after=record.load({type:'inboundshipment',id});
+            if(after.findSublistLineWithValue({sublistId,fieldId:'id',value:String(fileId)})<0 && after.findSublistLineWithValue({sublistId,fieldId:'id',value:Number(fileId)})<0) throw Error('Native Files did not retain the attachment.');
         }catch(e){
             try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
             throw e;
