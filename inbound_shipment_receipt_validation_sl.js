@@ -191,17 +191,17 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if(existing.length)return String(existing[0].id);
         const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
             description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
-        const fileId=f.save();
+        const fileId=f.save(); let step='load';
         try{
             const rec=record.load({type:'inboundshipment',id});
             const sublistId='mediaitem',line=rec.getLineCount({sublistId});
-            rec.setSublistValue({sublistId,fieldId:'id',line,value:fileId});
-            rec.save();
+            step='insert';rec.insertLine({sublistId,line});step='link';rec.setSublistValue({sublistId,fieldId:'id',line,value:String(fileId)});
+            step='save';rec.save();step='verify';
             const after=record.load({type:'inboundshipment',id});
             if(after.findSublistLineWithValue({sublistId,fieldId:'id',value:String(fileId)})<0 && after.findSublistLineWithValue({sublistId,fieldId:'id',value:Number(fileId)})<0) throw Error('Native Files did not retain the attachment.');
         }catch(e){
             try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
-            throw e;
+            throw Error(step+' '+e.name+' '+e.message);
         }
         log.audit({title:'IBS photo attached',details:{id,line,fileId,actor}});
         return String(fileId);
