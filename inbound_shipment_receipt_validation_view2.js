@@ -1140,7 +1140,10 @@ footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;
                     '</th></tr><tr><th>Item / instructions</th><th>PO / receiving location</th><th>Expected</th><th>Pallets</th><th>Received</th><th>Remaining</th></tr></thead>' +
                     '<tbody>' + rows.join('') + '</tbody></table><div class="rc-sign"><span>Received by</span><span>Date</span><span>Signature</span></div></article>';
             }).join('');
-            try { window.print(); } finally { printArea.innerHTML = ''; }
+            try { if (new URLSearchParams(location.search).get('custparam_receipt_preview')==='Y' && !location.hostname.includes('extforms')) {
+const blob = new Blob(['<!doctype html><meta charset="UTF-8"><style>'+Array.from(document.querySelectorAll('style')).map(e=>e.textContent).join('\n')+'</style><main>'+printArea.outerHTML+'</main>'],{type:'text/html'});
+const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download='SB1-Regular-receipt.html';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+} else window.print(); } finally { printArea.innerHTML = ''; }
         }
 
         function shipmentEtaWeeks(shipment) {
