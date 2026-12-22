@@ -18,7 +18,9 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                 try{item=rec.getSublistValue({sublistId:'items',fieldId:'shipmentitemdescription',line:i})||'';}catch(_){}
                 labels[line]='Item '+(i+1)+(item?' · '+item:'')+' (line '+line+')';
             }
-            search.create({type:'file',filters:[['folder','anyof',folder],'AND',['name','startswith','IBS'+id+'_']],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]}).run().each(r=>{
+            const ids=JSON.parse(rec.getValue({fieldId:'custrecord_mi_ibs_photo_files'})||'[]').map(x=>String(x.id)).filter(x=>/^\d+$/.test(x));
+            if(!ids.length)return;
+            search.create({type:'file',filters:[['internalid','anyof',ids],'AND',['folder','anyof',folder],'AND',['name','startswith','IBS'+id+'_']],columns:['name',search.createColumn({name:'internalid',sort:search.Sort.DESC})]}).run().each(r=>{
                 const name=r.getValue('name'), m=/^IBS(\d+)_(container|line(\d+))_[a-zA-Z0-9_-]+\.jpg$/.exec(name);
                 if(!m||m[1]!==id)return true;
                 const title=m[3]?(labels[m[3]]||'Item line '+m[3]):'Container';
@@ -37,7 +39,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
             const html=[...groups].sort(([a],[b])=>a.localeCompare(b)).map(([title,items])=>
                 '<section style="margin:10px 0 18px"><strong>'+esc(title)+' · '+items.length+'</strong><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">'+items.join('')+'</div></section>').join('');
             const tab=ctx.form.addTab({id:'custpage_mi_ibs_photos',label:'Shipment Photos'});
-            const gallery=ctx.form.addField({id:'custpage_mi_ibs_gallery',label:'Photos',type:ui.FieldType.INLINEHTML,container:tab.id||'custpage_mi_ibs_photos'});
+            const gallery=ctx.form.addField({id:'custpage_mi_ibs_gallery',label:'Photos',type:ui.FieldType.INLINEHTML,container:'custpage_mi_ibs_photos'});
             gallery.defaultValue='<div style="padding:12px;font:14px Arial;color:#193451">'+html+'</div>';
         } catch(e){log.error({title:'Shipment photo gallery '+id,details:e});}
     }
