@@ -649,8 +649,6 @@ function itemRules(itemId) {
     function writeAssignments(shipment, index, rows, detail) {
         if (!rows.length) {
             if (shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index})) {
-                const inv = shipment.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
-                for (let i = inv.getLineCount({sublistId:'inventoryassignment'}) - 1; i >= 0; i--) inv.removeLine({sublistId:'inventoryassignment',line:i});
                 shipment.removeSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
             }
             return;
@@ -813,7 +811,17 @@ const identity = row => JSON.stringify([
             transitChanged = true;
             headerChanges.push(TRANSIT_FIELD);
         }
-        const id = shipment.save({enableSourcing: !payload.lines.some(l=>l.rows && !l.rows.length), ignoreMandatoryFields: false});
+        let id;
+        if (!headerChanges.length && !transitChanged && payload.lines.length===1 && payload.lines[0].rows?.length===0 && Object.keys(payload.lines[0]).every(k=>['shipmentId','lineId','itemId','poId','inventoryId','rows','snapshot'].includes(k))) {
+            const change=payload.lines[0];
+            const rec=record.load({type:'inboundshipment',id:shipmentId,isDynamic:true});
+            const line=findLine(rec,change.lineId,change.inventoryId,change.poId);
+            if (currentSearchSnapshot(shipmentId,change.poId,change.itemId,change.inventoryId,change.lineId)!==change.snapshot) throw Error('Inventory changed. Refresh and retry.');
+            rec.selectLine({sublistId:'items',line});
+            rec.removeCurrentSublistSubrecord({sublistId:'items',fieldId:'inventorydetail'});
+            rec.commitLine({sublistId:'items'});
+            id=rec.save();
+        } else id=shipment.save({enableSourcing:true,ignoreMandatoryFields:false});
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
     }
