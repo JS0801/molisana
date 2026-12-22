@@ -819,8 +819,11 @@ const identity = row => JSON.stringify([
             if (currentSearchSnapshot(shipmentId,change.poId,change.itemId,change.inventoryId,change.lineId)!==change.snapshot) throw Error('Inventory changed. Refresh and retry.');
             rec.selectLine({sublistId:'items',line});
             rec.removeCurrentSublistSubrecord({sublistId:'items',fieldId:'inventorydetail'});
+            rec.setCurrentSublistValue({sublistId:'items',fieldId:'inventorydetail',value:''});
             rec.commitLine({sublistId:'items'});
             id=rec.save();
+            const checked=record.load({type:'inboundshipment',id, isDynamic:false});
+            if (readAssignments(checked,findLine(checked,change.lineId)).rows.length) throw Error('NetSuite retained the original inventory assignment.');
         } else id=shipment.save({enableSourcing:true,ignoreMandatoryFields:false});
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
