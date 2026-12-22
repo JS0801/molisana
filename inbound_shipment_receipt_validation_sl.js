@@ -174,7 +174,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const target=line?'line'+line:'container';
         const prefix='IBS'+id+'_'+target+'_';
         const owned=photos.filter(x=>x.target===target);
-        if(action==='photoList'&&id==='3050'&&String(actor)==='12138'){const sublistId='mediaitem';throw Error(JSON.stringify([shipment.getLineCount({sublistId}),shipment.getSublistValue({sublistId,fieldId:'id',line:0}),shipment.getSublistValue({sublistId,fieldId:'name',line:0})]));}if(action==='photoList')return owned.map(x=>String(x.id));
+        if(action==='photoList')return owned.map(x=>String(x.id));
         if(action==='photoRead'){
             if(!owned.some(x=>String(x.id)===validId(p.fileId)))throw Error('Photo unavailable.');
             const f=file.load({id:validId(p.fileId)});
