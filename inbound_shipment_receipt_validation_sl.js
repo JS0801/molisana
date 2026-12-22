@@ -2,34 +2,109 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format'],
-(search, record, runtime, url, file, log, format) => {
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
+(search, record, runtime, url, file, log, format, crypto, encode) => {
     const TITLE = 'Inbound Shipment Receipt Validation';
+    const TRANSIT_FIELD = 'custrecord_transit_status';
+    const HEADER_EDITS = [
+        {field:TRANSIT_FIELD, key:'transitStatus', original:'transitOriginal', label:'Transit Status', ids:['','1','2','3','4']},
+        {field:'custrecord_mi_assigned_lumper', key:'lumper', original:'lumperOriginal', label:'Assigned Lumper', ids:['','1','2']},
+        {field:'custrecord_mi_drayage', key:'drayage', original:'drayageOriginal', label:'Assigned Drayage', ids:['','1','2']}
+    ];
     const QC_FIELD = 'custrecord_mi_qc_status';
     const PARAM = 'custscript_ibs_validation_search';
     let lineMaps = new WeakMap();
     const EPSILON = 0.00000001;
-    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', 'custrecord158',
-        'expectedshippingdate', 'custrecord_port_eta', 'memo', 'custrecord_mi_container_type', 'custrecord_conatiner_images'];
+    const HEADER_FIELDS = ['internalid', 'shipmentnumber', 'custrecord157', 'custrecord158', 'custrecord_seal_number_custom',
+        'expectedshippingdate', 'custrecord_port_eta', 'vesselnumber', 'memo', 'custrecord_mi_container_type', 'custrecord_conatiner_images', 'custrecord_transit_status', 'custrecord_mi_assigned_lumper', 'custrecord_mi_drayage'];
     const text = value => value == null ? '' : String(value);
     const join = column => text(column.join).toLowerCase();
     const esc = value => text(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     const yes = value => value === true || value === 'T';
     const number = value => Number(value || 0);
 
+
+    // Shared employee portal session. Validate before every page, list and save request.
+    const PORTAL_ACCESS_ID = '9';
+    const LOGIN_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=2110&deploy=1&compid=4975346&ns-at=AAEJ7tMQamzukv1WMqTK6i2c27bRetbrd2MDLjhDgPPFOawMxCo';
+    const EXTERNAL_URL = 'https://4975346.extforms.netsuite.com/app/site/hosting/scriptlet.nl?script=3495&deploy=1&compid=4975346&ns-at=AAEJ7tMQ8nTb-9Qu7pCoGOC_hbiFEQOotVbdudkFYvolLxZPpMA';
+    const TOKEN_TTL_MS = 30 * 60 * 1000;
+
+    function authenticate(context) {
+        const req = context.request;
+        const p = req.parameters || {};
+        const user = runtime.getCurrentUser();
+        const userId = text(user.id);
+        // Match the existing portal: authenticated internal users do not need a portal token.
+        // External URL markers still require login when the execution identity is privileged.
+        const externalUrl = /\.extforms\.netsuite\.com(?:[/:?]|$)/i.test(text(req.url)) || !!p['ns-at'];
+        const anonymous = ['', '0', '-4', 'null', 'undefined'].includes(userId.trim());
+        const external = externalUrl || anonymous;
+        if (!external) return {userId, external:false};
+        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_portal_secret'}) || 'change-me');
+        const empid = text(p.empid), ts = text(p.ts), sig = text(p.sig);
+        const age = Date.now() - Number(ts);
+        let valid = /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
+            Number.isSafeInteger(Number(ts)) && age >= 0 && age <= TOKEN_TTL_MS;
+        if (valid) {
+            const hash = crypto.createHash({algorithm:crypto.HashAlg.SHA256});
+            hash.update({input:empid + '|' + ts + '|' + secret});
+            valid = hash.digest({outputEncoding:encode.Encoding.HEX}) === sig;
+        }
+        if (!valid) {
+            denyAccess(context, 'Session expired or login required. Please log in again.', true);
+            return null;
+        }
+        let employee;
+        try {
+            employee = search.lookupFields({type:search.Type.EMPLOYEE, id:empid,
+                columns:['isinactive', 'custentity_external_portal_access']});
+        } catch (_) {
+            denyAccess(context, 'Your employee portal access is unavailable.', false);
+            return null;
+        }
+        const access = employee.custentity_external_portal_access;
+        const ids = Array.isArray(access) ? access.map(v => text(v && v.value !== undefined ? v.value : v)) : text(access).split(',').map(v => v.trim());
+        if (yes(employee.isinactive) || !ids.includes(PORTAL_ACCESS_ID)) {
+            denyAccess(context, 'You do not have access to Inbound Shipment Receipt Validation.', false);
+            return null;
+        }
+        return {userId:empid, external:true, ts, sig};
+    }
+
+    function denyAccess(context, message, loginRequired) {
+        if (context.request.parameters.action) {
+            writeJson(context, {ok:false, error:message, code:loginRequired ? 'LOGIN_REQUIRED' : 'ACCESS_DENIED', loginUrl:LOGIN_URL});
+            return;
+        }
+        context.response.setHeader({name:'Cache-Control',value:'no-store'});
+        context.response.write('<!DOCTYPE html><html><head><meta charset="utf-8"><title>Portal access</title></head><body><h2>' + esc(message) +
+            '</h2><p><a href="' + esc(LOGIN_URL) + '">Go to portal login</a></p>' +
+            (loginRequired ? '<script>window.location.replace(' + JSON.stringify(LOGIN_URL) + ');</script>' : '') + '</body></html>');
+    }
+
+    function sessionEndpoint(session) {
+        if (!session.external) return url.resolveScript({scriptId:runtime.getCurrentScript().id, deploymentId:runtime.getCurrentScript().deploymentId});
+        return EXTERNAL_URL + '&empid=' + encodeURIComponent(session.userId) + '&ts=' + encodeURIComponent(session.ts) + '&sig=' + encodeURIComponent(session.sig);
+    }
+
     function onRequest(context) {
         const action = context.request.parameters.action || '';
         const started = Date.now();
         lineMaps = new WeakMap();
         try {
+            const session = authenticate(context);
+            if (!session) return;
+            context.response.setHeader({name:'Cache-Control',value:'no-store'});
+            context.response.setHeader({name:'Referrer-Policy',value:'no-referrer'});
             if (!action) {
-                context.response.write(buildPage());
+                context.response.write(buildPage(sessionEndpoint(session)));
                 return;
             }
             let result;
             if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
-                result = saveDetails(JSON.parse(context.request.body || '{}'));
+                result = saveDetails(JSON.parse(context.request.body || '{}'), session.userId);
             } else throw Error('Invalid request.');
             writeJson(context, {ok: true, data: result});
         } catch (error) {
@@ -55,25 +130,29 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (text(saved.searchType).toLowerCase() !== 'inboundshipment') throw Error('The configured search must be an Inbound Shipment search.');
         if (saved.columns.some(c => c.summary)) throw Error('Use a detail saved search without summary/group columns.');
         const columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid', 'id'].includes(c.name)));
+        if (!columns.some(c => !join(c) && c.name === TRANSIT_FIELD)) columns.push(search.createColumn({name:TRANSIT_FIELD,label:'Transit Status'}));
+        HEADER_EDITS.forEach(config => {
+            if (!columns.some(c => !join(c) && c.name === config.field)) columns.push(search.createColumn({name:config.field,label:config.label}));
+        });
         const baseId = columns.find(c => !join(c) && c.name === 'internalid');
         const itemColumn = columns.find(c => !join(c) && c.name === 'item');
         if (!baseId || !itemColumn) throw Error('The search needs Internal Id and Item columns.');
-        const lineColumn = itemColumn;
+        const lineColumn = columns.find(c => !join(c) && c.name === 'inboundshipmentitemid') || search.createColumn({name:'inboundshipmentitemid',label:'Items - Line Id'});
+        if (!columns.includes(lineColumn)) columns.push(lineColumn);
         const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
         saved.columns = columns.concat([locationColumn, unitColumn].filter(c => !columns.includes(c)));
         const extra = [];
-        [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', 'custrecord158']].forEach(([key, field]) => {
+        [['ibs', 'shipmentnumber'], ['container', 'custrecord157'], ['seal', 'custrecord_seal_number_custom']].forEach(([key, field]) => {
             if (text(filters[key]).trim()) extra.push(search.createFilter({name: 'formulatext', formula: '{' + field + '}', operator: search.Operator.CONTAINS, values: text(filters[key]).trim()}));
         });
         if (filters.shipmentId) extra.push(search.createFilter({name: 'internalid', operator: search.Operator.ANYOF, values: validId(filters.shipmentId)}));
         saved.filters = saved.filters.concat(extra);
-        const visible = columns.filter(c => !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid'));
+        const visible = columns.filter(c => c !== lineColumn && !((!join(c) || join(c) === 'itemreceipt') && c.name === 'internalid') && !(!join(c) && c.name === 'custrecord_ds_receiving_location'));
         const meta = visible.map((c, i) => ({key: 'c' + i, name: c.name, join: join(c), label: c.label || c.name,
             section: join(c) === 'inventorydetail' ? 'inventory' : (!join(c) && HEADER_FIELDS.includes(c.name) ? 'header' : 'item')}));
         const groups = new Map();
         const inventoryStates = new Map();
-        let rowNumber = 0;
         const images = {};
         const links = {};
         log.debug({title: 'IBS item identity column', details: {name: lineColumn.name, join: lineColumn.join}});
@@ -83,11 +162,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             pages.fetch({index: page.index}).data.forEach(result => {
                 const shipmentId = text(result.getValue(baseId));
                 const itemId = text(result.getValue(itemColumn));
-                const lineId = String(++rowNumber);
+                const lineId = validId(result.getValue(lineColumn));
                 if (!itemId) throw Error('The search returned an empty Item value.');
                 if (!groups.has(shipmentId)) groups.set(shipmentId, {id: shipmentId, cells: {}, lines: new Map()});
                 const shipment = groups.get(shipmentId);
-                shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
+                if (!shipment.lines.has(lineId)) shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
                 const line = shipment.lines.get(lineId);
                 const get = (name, joined) => {
                     const column = columns.find(c => c.name === name && join(c) === (joined || ''));
@@ -96,11 +175,12 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 line.poId = text(get('purchaseorder'));
                 const qcColumn = columns.find(c => c.name === QC_FIELD);
                 const issueColumn = columns.find(c => c.name === 'custrecord_mi_open_issue');
+                line.openIssueOriginal = text(issueColumn ? result.getValue(issueColumn) : '');
                 line.qcOriginal = text(qcColumn ? result.getValue(qcColumn) : '');
                 const issue = text(issueColumn ? result.getText(issueColumn) || result.getValue(issueColumn) : '').trim();
                 line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue) : '';
                 line.qcEnabled = !!qcColumn;
-                const inventoryKey = shipmentId + ':' + line.poId + ':' + itemId + ':' + text(get('internalid','inventorydetail'));
+                const inventoryKey = shipmentId + ':' + lineId;
                 if (!inventoryStates.has(inventoryKey)) inventoryStates.set(inventoryKey, {expected:number(get('quantityexpected')), received:number(get('quantityreceived')),
                     locationId:text(result.getValue(locationColumn)), location:text(result.getText(locationColumn) || ''),
                     unit:text(result.getValue(unitColumn)), inventory:{id:text(get('internalid','inventorydetail')),rows:[]}});
@@ -110,7 +190,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     const lotColumn = columns.find(c => c.name === 'inventorynumber' && join(c) === 'inventorydetail');
                     const expiry = get('expirationdate','inventorydetail');
                     const row = {number:text(lotColumn ? result.getText(lotColumn) || result.getValue(lotColumn) : ''),
-                        bin:text(get('binnumber','inventorydetail')), status:text(get('status','inventorydetail')),
+                        status:text(get('status','inventorydetail')),
                         expiry:expiry ? isoDate(format.parse({value:text(expiry),type:format.Type.DATE})) : '', quantity:Number(qty)};
                     if (!line.stored.inventory.rows.some(r => JSON.stringify(r) === JSON.stringify(row))) line.stored.inventory.rows.push(row);
                 }
@@ -120,6 +200,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     let label;
                     try { label = result.getText(column); } catch (_) { label = ''; }
                     const cell = {value: text(value), text: text(label || value)};
+                    if (!m.join && m.name === 'custrecord_port_eta' && value) {
+                        cell.isoDate = isoDate(format.parse({value:text(value),type:format.Type.DATE}));
+                    }
                     if (m.section === 'inventory') {
                         if (m.name === 'internalid' && value) line.hasDetail = true;
                         return;
@@ -156,9 +239,32 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             });
         });
         const shipments = Array.from(groups.values()).map(s => Object.assign({}, s, {lines: Array.from(s.lines.values())}));
+        addPalletTotals(shipments, meta);
         preloadDetails(shipments, meta);
         log.debug({title: 'IBS search loaded', details: {searchId, resultRows: pages.count, shipments: shipments.length}});
         return {columns: meta, shipments, locations: options('location', [['isinactive','is','F']], 'name')};
+    }
+
+    // Count each shipment item state once; joined search rows can repeat its pallet quantity.
+    function addPalletTotals(shipments, columns) {
+        const palletColumn = columns.find(c => c.section === 'item' &&
+            text(c.label).trim().replace(/\s+/g, ' ').toLowerCase() === 'qty pallets expected');
+        const memoIndex = columns.findIndex(c => c.section === 'header' && !c.join && c.name === 'memo');
+        columns.splice(memoIndex >= 0 ? memoIndex : columns.length, 0,
+            {key:'totalPallets',name:'totalPallets',join:'',label:'Total Pallets',section:'header'});
+        shipments.forEach(shipment => {
+            const seen = new Set();
+            let total = 0;
+            shipment.lines.forEach(line => {
+                if (!palletColumn || seen.has(line.stored)) return;
+                seen.add(line.stored);
+                const cell = (line.cells[palletColumn.key] || [])[0];
+                const value = Number(text(cell && cell.value).replace(/,/g, '').trim());
+                if (Number.isFinite(value)) total += value;
+            });
+            const value = palletColumn ? text(Number(total.toFixed(8))) : '';
+            shipment.cells.totalPallets = [{value, text:palletColumn ? value : 'Unavailable'}];
+        });
     }
 
     function qcDefault(existing, issue) {
@@ -190,87 +296,103 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         }));
     }
 
-    function snapshot(state) {
-        const rows = state.inventory.rows.map(r => JSON.stringify({number:text(r.number),bin:text(r.bin),status:text(r.status),expiry:text(r.expiry),quantity:Number(r.quantity)})).sort();
-        return JSON.stringify({expected:state.expected,received:state.received,locationId:state.locationId,rows});
+function snapshot(state) {
+    const rows = state.inventory.rows.map(r => JSON.stringify({
+        number: text(r.number),
+        status: text(r.status),
+        expiry: text(r.expiry),
+        quantity: Number(r.quantity)
+    })).sort();
+
+    return JSON.stringify({
+        expected: state.expected,
+        received: state.received,
+        locationId: state.locationId,
+        rows
+    });
+}
+
+    // function imageUrl(value, label) {
+    //     for (const candidate of [value, label]) {
+    //         let source = text(candidate).trim().replace(/&amp;/gi, '&');
+    //         if (!source) continue;
+    //         const attribute = source.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
+    //         if (attribute) source = attribute[1];
+    //         const mediaId = source.match(/[?&]id=(\d+)/i);
+    //         const fileId = /^\d+$/.test(source) ? source : (mediaId ? mediaId[1] : '');
+    //         if (fileId) {
+    //             try { return file.load({id: fileId}).url; }
+    //             catch (error) { log.debug({title: 'Image file lookup failed', details: {fileId, message: error.message}}); }
+    //         }
+    //         if (/^(https?:\/\/|\/(?!\/))/i.test(source) && !/[<>"'\r\n]/.test(source)) return source;
+    //     }
+    //     return '';
+    // }
+
+  function imageUrl(value, label) {
+    for (const candidate of [value, label]) {
+        let source = text(candidate).trim().replace(/&amp;/gi, '&');
+        if (!source) continue;
+
+        // Extract the URL if the search returns an HTML image or link.
+        const attribute = source.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
+        if (attribute) source = attribute[1];
+
+        // Use the URL directly, without loading the file.
+        if (/^(https?:\/\/|\/(?!\/))/i.test(source) &&
+            !/[<>"'\r\n]/.test(source)) {
+            return source;
+        }
     }
 
-    function imageUrl(value, label) {
-        for (const candidate of [value, label]) {
-            let source = text(candidate).trim().replace(/&amp;/gi, '&');
-            if (!source) continue;
-            const attribute = source.match(/(?:src|href)\s*=\s*["']([^"']+)["']/i);
-            if (attribute) source = attribute[1];
-            const mediaId = source.match(/[?&]id=(\d+)/i);
-            const fileId = /^\d+$/.test(source) ? source : (mediaId ? mediaId[1] : '');
-            if (fileId) {
-                try { return file.load({id: fileId}).url; }
-                catch (error) { log.debug({title: 'Image file lookup failed', details: {fileId, message: error.message}}); }
-            }
-            if (/^(https?:\/\/|\/(?!\/))/i.test(source) && !/[<>"'\r\n]/.test(source)) return source;
-        }
-        return '';
-    }
+    return '';
+}
 
     function validId(value) {
         if (!/^\d+$/.test(text(value))) throw Error('Invalid record or line ID.');
         return text(value);
     }
 
-    function findLine(shipment, itemId, inventoryId, poId) {
+    // Search inboundshipmentitemid corresponds to items.id, not the item or PO line key.
+    function findLine(shipment, lineId, inventoryId, poId) {
         if (!lineMaps.has(shipment)) {
-            const count = shipment.getLineCount({sublistId: 'items'});
-            const shipmentLines = [];
-            for (let line = 0; line < count; line++) {
-                shipmentLines.push({line,
-                    po: text(shipment.getSublistValue({sublistId: 'items', fieldId: 'purchaseorder', line})),
-                    key: text(shipment.getSublistValue({sublistId: 'items', fieldId: 'shipmentitem', line}))});
+            const map = new Map();
+            for (let line = 0; line < shipment.getLineCount({sublistId:'items'}); line++) {
+                const id = text(shipment.getSublistValue({sublistId:'items',fieldId:'id',line}));
+                if (!id) continue;
+                if (map.has(id)) throw Error('Duplicate inbound shipment line ID. Refresh the page.');
+                map.set(id, line);
             }
-            const poIds = Array.from(new Set(shipmentLines.map(l => l.po).filter(Boolean)));
-            const poItems = {};
-            if (poIds.length) {
-                const lookup = search.create({type: 'purchaseorder', filters: [['internalid','anyof',poIds], 'AND', ['mainline','is','F']],
-                    columns: [search.createColumn({name:'internalid',sort:search.Sort.ASC}), search.createColumn({name:'lineuniquekey',sort:search.Sort.ASC}), 'item']}).run();
-                for (let start = 0; ; start += 1000) {
-                    const rows = lookup.getRange({start, end: start + 1000});
-                    rows.forEach(r => { poItems[text(r.getValue('internalid')) + ':' + text(r.getValue('lineuniquekey'))] = text(r.getValue('item')); });
-                    if (rows.length < 1000) break;
-                }
-            }
-            const map = {};
-            shipmentLines.forEach(l => {
-                let item = poItems[l.po + ':' + l.key];
-                if (!item && shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:l.line})) {
-                    item = text(shipment.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:l.line}).getValue({fieldId:'item'}));
-                }
-                if (!item) throw Error('Cannot identify an IBS item line. No inventory details were saved.');
-                if (!map[item]) map[item] = [];
-                map[item].push(l.line);
-            });
             lineMaps.set(shipment, map);
         }
-        let matches = lineMaps.get(shipment)[text(itemId)] || [];
-        if (poId) matches = matches.filter(line => text(shipment.getSublistValue({sublistId:'items',fieldId:'purchaseorder',line})) === text(poId));
-        if (inventoryId) matches = matches.filter(line => text(shipment.getSublistValue({sublistId:'items',fieldId:'inventorydetail',line})) === text(inventoryId));
-        if (matches.length > 1) throw Error('This item appears on multiple lines in the shipment. PO and item still match multiple lines. A unique inventory detail is required.');
-        if (!matches.length) throw Error('The item is no longer on this shipment. Refresh the page.');
-        return matches[0];
+        const index = lineMaps.get(shipment).get(text(lineId));
+        if (index === undefined) throw Error('The line is no longer on this shipment. Refresh the page.');
+        if (poId && text(shipment.getSublistValue({sublistId:'items',fieldId:'purchaseorder',line:index})) !== text(poId)) {
+            throw Error('The shipment line PO changed. Refresh the page.');
+        }
+        return index;
     }
 
-    function itemScope(shipmentId, itemId, poId) {
+    function itemScope(shipmentId, itemId, poId, lineId) {
         const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
         if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
         const saved = search.load({id: searchId});
         const inventoryColumns = saved.columns.filter(c => join(c) === 'inventorydetail').map(c => ({name:c.name,label:c.label || c.name}));
         const itemColumn = search.createColumn({name:'item'});
-        saved.columns = [itemColumn];
+        const lineColumn = search.createColumn({name:'inboundshipmentitemid'});
+        saved.columns = [itemColumn, lineColumn];
         saved.filters = saved.filters.concat([
             search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}),
             search.createFilter({name:'item',operator:search.Operator.ANYOF,values:itemId})]);
         if (poId) saved.filters = saved.filters.concat(search.createFilter({name:'purchaseorder',operator:search.Operator.ANYOF,values:poId}));
-        const rows = saved.run().getRange({start:0,end:1});
-        if (!rows.length) throw Error('This shipment item is no longer included in the configured search.');
-        return {item:text(rows[0].getText(itemColumn) || rows[0].getValue(itemColumn)), columns:inventoryColumns};
+        let match;
+        const pages = saved.runPaged({pageSize:1000});
+        for (const page of pages.pageRanges) {
+            match = pages.fetch({index:page.index}).data.find(row => text(row.getValue(lineColumn)) === lineId);
+            if (match) break;
+        }
+        if (!match) throw Error('This shipment line is no longer included in the configured search.');
+        return {item:text(match.getText(itemColumn) || match.getValue(itemColumn)), columns:inventoryColumns};
     }
 
     function isoDate(value) {
@@ -299,7 +421,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return text(detail.getSublistText({sublistId: 'inventoryassignment', fieldId: field, line: index}));
             };
             rows.push({number: text(label('receiptinventorynumber') || label('issueinventorynumber') || value('receiptinventorynumber')),
-                bin: text(value('binnumber')), status: text(value('inventorystatus')),
+                status: text(value('inventorystatus')),
                 expiry: isoDate(value('expirationdate')), quantity: number(value('quantity'))});
         }
         return {id: text(shipment.getSublistValue({sublistId: 'items', fieldId: 'inventorydetail', line})), rows};
@@ -320,11 +442,19 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         return values;
     }
 
-    function itemRules(itemId) {
-        const item = search.lookupFields({type: search.Type.ITEM, id: itemId, columns: ['islotitem', 'isserialitem', 'usebins']});
-        return {lot: yes(item.islotitem), serial: yes(item.isserialitem), bins: yes(item.usebins),
-            statuses: runtime.isFeatureInEffect({feature: 'INVENTORYSTATUS'})};
-    }
+function itemRules(itemId) {
+    const item = search.lookupFields({
+        type: search.Type.ITEM,
+        id: itemId,
+        columns: ['islotitem', 'isserialitem']
+    });
+    return {
+        lot: yes(item.islotitem),
+        serial: yes(item.isserialitem),
+        bins: false,
+        statuses: runtime.isFeatureInEffect({feature: 'INVENTORYSTATUS'})
+    };
+}
 
     function unitInfo(itemId, unitId) {
         if (!runtime.isFeatureInEffect({feature: 'MULTIPLEUNITS'}) || !unitId) return {rate: 1, name: ''};
@@ -345,17 +475,24 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     function getDetail(params, loadedShipment) {
         const shipmentId = validId(params.shipmentId);
         const lineId = validId(params.lineId);
-        const scope = itemScope(shipmentId, lineId, params.poId);
+        const itemId = validId(params.itemId);
+        const scope = itemScope(shipmentId, itemId, params.poId, lineId);
         const shipment = loadedShipment || record.load({type: 'inboundshipment', id: shipmentId});
         const index = findLine(shipment, lineId, params.inventoryId, params.poId);
         const state = lineState(shipment, index);
-        const rules = itemRules(lineId);
-        const units = unitInfo(lineId, state.unit);
+        const rules = itemRules(itemId);
+        const units = unitInfo(itemId, state.unit);
         const expected = state.expected * units.rate, received = state.received * units.rate;
         const bins = rules.bins && state.locationId ? options('bin', [['location','anyof',state.locationId], 'AND', ['inactive','is','F']], 'binnumber') : [];
         const statuses = rules.statuses ? options('inventorystatus', [['isinactive','is','F']], 'name') : [];
         return Object.assign({}, state, {shipmentId, lineId, expected, received, units, rules, bins, statuses, snapshot: snapshot(state),
-            location: text(shipment.getSublistText({sublistId: 'items', fieldId: 'receivinglocation', line: index})),
+            location: state.locationId
+    ? text(search.lookupFields({
+        type: 'location',
+        id: state.locationId,
+        columns: ['name']
+    }).name)
+    : '',
             item: scope.item,
             max: Math.max(0, expected - received), columns: scope.columns});
     }
@@ -376,9 +513,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 if (serials.has(row.number.toLowerCase())) throw Error(prefix + 'duplicate serial number.');
                 serials.add(row.number.toLowerCase());
             }
-            if (row.bin && !detail.bins.some(b => b.id === text(row.bin))) throw Error(prefix + 'bin must be active and belong to the receiving location.');
+            
             if (row.status && !detail.statuses.some(s => s.id === text(row.status))) throw Error(prefix + 'select an active inventory status.');
-            if (detail.rules.bins && !row.bin) throw Error(prefix + 'select a bin.');
+            
             if (detail.rules.statuses && !row.status) throw Error(prefix + 'select a status.');
             if (row.expiry && !detail.rules.lot) throw Error(prefix + 'expiration dates apply to lot items.');
             if (row.expiry) parseDate(row.expiry);
@@ -388,9 +525,10 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         return total;
     }
 
-    function currentSearchSnapshot(shipmentId, poId, itemId, inventoryId) {
+    function currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) {
         const saved = search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
         saved.columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid','id'].includes(c.name)));
+        if (!saved.columns.some(c => !join(c) && c.name === 'inboundshipmentitemid')) saved.columns = saved.columns.concat(search.createColumn({name:'inboundshipmentitemid'}));
         const location = saved.columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         if (!saved.columns.includes(location)) saved.columns = saved.columns.concat(location);
         saved.filters = saved.filters.concat([
@@ -406,7 +544,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     const column = saved.columns.find(c => c.name === name && join(c) === (joined || ''));
                     return column ? result.getValue(column) : '';
                 };
-                if (text(get('internalid','inventorydetail')) !== inventoryId) return;
+                if (text(get('inboundshipmentitemid')) !== lineId || text(get('internalid','inventorydetail')) !== inventoryId) return;
                 if (!state) state = {expected:number(get('quantityexpected')),received:number(get('quantityreceived')),
                     locationId:text(result.getValue(location)),inventory:{rows:[]}};
                 const qty = get('quantity','inventorydetail');
@@ -431,7 +569,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             }
             return;
         }
-        const identity = row => JSON.stringify([text(row.number),text(row.bin),text(row.status),text(row.expiry)]);
+const identity = row => JSON.stringify([
+    text(row.number),
+    text(row.status),
+    text(row.expiry)
+]);
         const pending = rows.slice();
         const retained = [];
         const removed = [];
@@ -450,28 +592,61 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             const set = (fieldId,value) => subrecord.setSublistValue({sublistId:'inventoryassignment',fieldId,line,value});
             if (detail.rules.lot || detail.rules.serial) set('receiptinventorynumber',row.number);
             if (row.expiry) set('expirationdate',parseDate(row.expiry));
-            if (detail.rules.bins) set('binnumber',Number(row.bin));
+            
             if (detail.rules.statuses) set('inventorystatus',Number(row.status));
             set('quantity',Number(row.quantity));
         });
     }
 
-    function saveDetails(payload) {
+    function saveDetails(payload, actorId) {
         const shipmentId = validId(payload.shipmentId);
-        if (!Array.isArray(payload.lines) || !payload.lines.length) throw Error('No changed item lines to submit.');
+        if (!Array.isArray(payload.lines) || (!payload.lines.length && !HEADER_EDITS.some(config => payload[config.key] !== undefined))) throw Error('No changes to submit.');
         const shipment = record.load({type: 'inboundshipment', id: shipmentId, isDynamic: false});
+        let transitChanged = false;
+        const headerChanges = [];
+        if (HEADER_EDITS.some(config => payload[config.key] !== undefined)) {
+            const searchId = runtime.getCurrentScript().getParameter({name:PARAM});
+            if (!searchId) throw Error('Set the deployment parameter ' + PARAM + '.');
+            const scope = search.load({id:searchId});
+            scope.filters = scope.filters.concat(search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:shipmentId}));
+            if (!scope.run().getRange({start:0,end:1}).length) throw Error('This shipment is no longer included in the configured search.');
+            HEADER_EDITS.forEach(config => {
+                if (payload[config.key] === undefined) return;
+                const desired = text(payload[config.key]);
+                if (!config.ids.includes(desired)) throw Error('Invalid ' + config.label + '.');
+                const current = text(shipment.getValue({fieldId:config.field}));
+                if (current !== desired) {
+                    if (current !== text(payload[config.original])) throw Error(config.label + ' changed in NetSuite. Refresh the page before submitting.');
+                    shipment.setValue({fieldId:config.field,value:desired});
+                    headerChanges.push(config.field);
+                    if (config.field === TRANSIT_FIELD) transitChanged = true;
+                }
+            });
+        }
         const changed = new Set();
         const seen = new Set();
         for (const change of payload.lines) {
             if (runtime.getCurrentScript().getRemainingUsage() < 180) throw Error('Too many edited lines in one submission. Submit fewer lines at a time. No changes were saved for this shipment.');
-            const lineId = validId(change.itemId);
+            const lineId = validId(change.lineId);
+            const itemId = validId(change.itemId);
             const inventoryId = text(change.inventoryId);
             const poId = validId(change.poId);
             const index = findLine(shipment, lineId, inventoryId, poId);
             if (seen.has(index)) throw Error('The same IBS line was edited through multiple search rows. Submit changes from one row for that IBS line.');
             seen.add(index);
+            if (change.openIssue !== undefined) {
+                itemScope(shipmentId, itemId, poId, lineId);
+                const desired = text(change.openIssue);
+                if (!['','1','2','3','4'].includes(desired)) throw Error('Invalid Open Issue.');
+                const current = text(shipment.getSublistValue({sublistId:'items',fieldId:'custrecord_mi_open_issue',line:index}));
+                if (current !== desired) {
+                    if (current !== text(change.openIssueOriginal)) throw Error('Open Issue changed in NetSuite. Refresh the page before submitting.');
+                    shipment.setSublistValue({sublistId:'items',fieldId:'custrecord_mi_open_issue',line:index,value:desired});
+                    changed.add(index);
+                }
+            }
             if (change.qcStatus !== undefined) {
-                itemScope(shipmentId, lineId, poId);
+                itemScope(shipmentId, itemId, poId, lineId);
                 const desired = text(change.qcStatus);
                 if (!['','1','2','3','4','5'].includes(desired)) throw Error('Invalid QC Status.');
                 const current = text(shipment.getSublistValue({sublistId:'items',fieldId:QC_FIELD,line:index}));
@@ -479,20 +654,18 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     if (current !== text(change.qcOriginal)) throw Error('QC Status changed in NetSuite. Refresh the page before submitting.');
                     shipment.setSublistValue({sublistId:'items',fieldId:QC_FIELD,line:index,value:desired});
                     changed.add(index);
-                    log.debug({title:'IBS QC Status changed',details:{shipmentId,itemId:lineId,previous:current,status:desired}});
+                    log.debug({title:'IBS QC Status changed',details:{shipmentId,itemId,lineId,previous:current,status:desired}});
                 }
             }
             if (change.locationId !== undefined) {
-                itemScope(shipmentId, lineId, poId);
-                const effectiveStatus = text(shipment.getSublistValue({sublistId:'items',fieldId:QC_FIELD,line:index}));
-                if (effectiveStatus !== '2') throw Error('Receiving Location can only be changed when QC Status is To Be Labelled.');
+                itemScope(shipmentId, itemId, poId, lineId);
                 const desiredLocation = text(validId(change.locationId));
                 const currentLocation = text(shipment.getSublistValue({sublistId:'items',fieldId:'receivinglocation',line:index}));
                 if (currentLocation !== desiredLocation) {
                     if (currentLocation !== text(change.locationOriginal)) throw Error('Receiving Location changed in NetSuite. Refresh before submitting.');
                     const availableLocation = search.create({type:'location',filters:[['internalid','anyof',desiredLocation],'AND',['isinactive','is','F']],columns:['internalid']}).run().getRange({start:0,end:1});
                     if (!availableLocation.length) throw Error('Select an active receiving location.');
-                    const detail = getDetail({shipmentId,lineId,inventoryId,poId}, shipment);
+                    const detail = getDetail({shipmentId,lineId,itemId,inventoryId,poId}, shipment);
                     const rowsToValidate = change.rows !== undefined ? change.rows : detail.inventory.rows;
                     detail.bins = detail.rules.bins ? options('bin', [['location','anyof',desiredLocation],'AND',['inactive','is','F']], 'binnumber') : [];
                     validateRows(rowsToValidate, detail);
@@ -501,8 +674,8 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 }
             }
             if (change.rows === undefined) continue;
-            const detail = getDetail({shipmentId, lineId, inventoryId, poId}, shipment);
-            if (currentSearchSnapshot(shipmentId, poId, lineId, inventoryId) !== change.snapshot) {
+            const detail = getDetail({shipmentId, lineId, itemId, inventoryId, poId}, shipment);
+            if (currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) !== change.snapshot) {
                 throw Error('Shipment quantities or inventory details changed for ' + detail.item + '. Refresh the page before submitting.');
             }
             const total = validateRows(change.rows, detail);
@@ -510,22 +683,21 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             try {
                 writeAssignments(shipment, index, change.rows, detail);
             } catch (error) {
-                log.error({title:'IBS assignment update failed',details:{shipmentId,poId,itemId:lineId,line:index,before:detail.inventory.rows.length,after:change.rows.length,error:error.message}});
+                log.error({title:'IBS assignment update failed',details:{shipmentId,poId,itemId,lineId,line:index,before:detail.inventory.rows.length,after:change.rows.length,error:error.message}});
                 throw error;
             }
             log.debug({title: 'IBS line validated', details: {shipmentId, lineId, before:detail.inventory.rows.length, rows: change.rows.length, total, maximum: detail.max}});
         }
-        if (!changed.size) return {id:shipmentId,lines:0};
+        if (!changed.size && !headerChanges.length) return {id:shipmentId,lines:0};
         const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
-        log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), userId: runtime.getCurrentUser().id}});
-        return {id, lines: changed.size};
+        log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
+        return {id, lines: changed.size, transitChanged, headerChanges};
     }
 
-    function buildPage() {
-        const endpoint = url.resolveScript({scriptId: runtime.getCurrentScript().id, deploymentId: runtime.getCurrentScript().deploymentId});
+    function buildPage(endpoint) {
         return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + TITLE + '</title><style>' + styles() + '</style></head><body>' +
             '<main><header><div><h1>' + TITLE + '</h1><p>Review shipments and validate inventory details</p></div><div><button id="refresh">Refresh</button> <button id="submit" class="primary" disabled>Submit</button></div></header>' +
-            '<section class="metrics"><div><b id="shipCount">0</b>Shipments</div><div><b id="lineCount">0</b>Item Lines</div><div><b id="editCount">0</b>Changed Lines</div></section>' +
+            '<section class="metrics"><div><b id="shipCount">0</b>Shipments</div><div><b id="lineCount">0</b>Item Lines</div><div><b id="editCount">0</b>Pending Changes</div></section>' +
             '<form id="filters">' + [['ibs','Shipment Number'],['container','Container Number'],['seal','Seal Number']].map(([name,label]) =>
                 '<div class="filter-field"><label for="filter-' + name + '">' + label + '</label><input id="filter-' + name + '" name="' + name + '" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="choices-' + name + '" placeholder="Type to search"><div id="choices-' + name + '" class="filter-choices" hidden></div></div>').join('') + '<button type="button" id="clear">Clear</button></form>' +
             '<div id="message" role="status"></div><div class="table-wrap"><table id="shipments"></table></div><footer>Open + to view item lines. Click Inventory Detail to view or edit assignments.</footer></main>' +
@@ -541,9 +713,27 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     function client(endpoint) {
         const $ = id => document.getElementById(id);
         const escape = value => String(value == null ? '' : value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        const transitOptions = [{id:'1',name:'Ocean'},{id:'2',name:'Port'},{id:'3',name:'Terminal'},{id:'4',name:'Yard'}];
+        const headerEdits = [
+            {field:'custrecord_transit_status',key:'transitStatus',original:'transitOriginal',label:'Transit Status',options:transitOptions},
+            {field:'custrecord_mi_assigned_lumper',key:'lumper',original:'lumperOriginal',label:'Assigned Lumper',options:[{id:'1',name:'Cole'},{id:'2',name:'Midas'}]},
+            {field:'custrecord_mi_drayage',key:'drayage',original:'drayageOriginal',label:'Assigned Drayage',options:[{id:'1',name:'Carmel'},{id:'2',name:'18 Wheels'}]}
+        ];
+        // Calendar weeks start Monday. UTC day arithmetic avoids daylight-saving offsets.
+        function etaWeekLabel(iso, now = new Date()) {
+            if (!iso) return '';
+            const parts = iso.split('-').map(Number);
+            const eta = Date.UTC(parts[0], parts[1] - 1, parts[2]);
+            const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+            const weekStart = today - ((now.getDay() + 6) % 7) * 86400000;
+            const weeks = Math.floor((eta - weekStart) / (7 * 86400000));
+            if (!Number.isFinite(weeks) || weeks < 0) return '';
+            return weeks === 0 ? '(This week)' : '(' + weeks + (weeks === 1 ? ' week)' : ' weeks)');
+        }
         const qcOptions = [{id:'1',name:'Release'},{id:'2',name:'To Be Labelled'},{id:'3',name:'Pending QC Release'},{id:'4',name:'QC Released'},{id:'5',name:'QC DEVIATE'}];
+        const openIssueOptions = [{id:'1',name:'Pricing'},{id:'2',name:'Quantity'},{id:'3',name:'Freight'},{id:'4',name:'New Item'}];
         const selected = {ibs:'',container:'',seal:''};
-        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord158'};
+        const filterFields = {ibs:'shipmentnumber',container:'custrecord157',seal:'custrecord_seal_number_custom'};
         let data = {columns: [], shipments: []}, expanded = new Set(), edits = {}, active = null, busy = false;
         const key = (shipmentId, lineId) => shipmentId + ':' + lineId;
         const message = (value, error) => { $('message').textContent = value; $('message').className = error ? 'error' : 'success'; };
@@ -553,6 +743,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             Object.entries(params || {}).forEach(([k,v]) => address.searchParams.set(k, v));
             const response = await fetch(address, payload ? {method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)} : {credentials:'same-origin', cache:'no-store'});
             const result = await response.json();
+            if (result.code === 'LOGIN_REQUIRED') {
+                window.onbeforeunload = null;
+                window.location.replace(result.loginUrl);
+                throw Error(result.error);
+            }
             if (!result.ok) throw Error(result.error || 'Request failed.');
             return result.data;
         }
@@ -561,6 +756,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             $('submit').disabled = value || !Object.keys(edits).length;
             $('refresh').disabled = value;
             $('filters').querySelectorAll('button,input').forEach(e => e.disabled = value);
+            $('shipments').querySelectorAll('select,button').forEach(e => e.disabled = value);
         }
         function cell(values) {
             return (values || []).map(c => {
@@ -604,9 +800,13 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         function mergeChanges(lines) {
             const merged = {};
             lines.forEach(line => {
-                const k = line.poId + ':' + line.itemId + ':' + line.inventoryId;
+                const k = line.shipmentId + ':' + line.lineId;
                 if (!merged[k]) { merged[k] = Object.assign({},line); return; }
                 const target = merged[k];
+                if (line.openIssue !== undefined) {
+                    if (target.openIssue !== undefined && target.openIssue !== line.openIssue) throw Error('Conflicting Open Issue values on rows for the same IBS item line.');
+                    target.openIssue = line.openIssue; target.openIssueOriginal = line.openIssueOriginal;
+                }
                 if (line.qcStatus !== undefined) {
                     if (target.qcStatus !== undefined && target.qcStatus !== line.qcStatus) throw Error('Conflicting QC Status values on rows for the same IBS item line.');
                     target.qcStatus = line.qcStatus; target.qcOriginal = line.qcOriginal;
@@ -636,17 +836,36 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             items.splice(remaining >= 0 ? remaining + 1 : items.length,0,{key:'inventoryButton',label:'Inventory Detail'});
             let html = '<thead><tr><th></th>' + headers.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
             shown.forEach(s => {
-                html += '<tr><td><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => '<td>' + cell(s.cells[c.key]) + '</td>').join('') + '</tr>';
+                html += '<tr><td><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></td>' + headers.map(c => {
+                    const config = !c.join && headerEdits.find(config => config.field === c.name);
+                    if (config) {
+                        const draft = edits[key(s.id,'header')];
+                        const original = ((s.cells[c.key] || [])[0] || {}).value || '';
+                        const dirty = draft && draft[config.key] !== undefined;
+                        const value = dirty ? draft[config.key] : original;
+                        return '<td class="' + (dirty ? 'dirty' : '') + '"><select aria-label="' + escape(config.label) + '" data-header="' + config.key + '" data-shipment="' + escape(s.id) + '"' + (busy ? ' disabled' : '') + '>' + options(config.options,value) + '</select></td>';
+                    }
+                    if (!c.join && c.name === 'custrecord_port_eta') {
+                        return '<td>' + (s.cells[c.key] || []).map(value => {
+                            const label = etaWeekLabel(value.isoDate);
+                            return cell([value]) + (label ? '<br><span class="eta-weeks">' + escape(label) + '</span>' : '');
+                        }).join('<br>') + '</td>';
+                    }
+                    return '<td>' + cell(s.cells[c.key]) + '</td>';
+                }).join('') + '</tr>';
                 if (expanded.has(s.id)) {
                     html += '<tr class="expanded"><td colspan="' + (headers.length + 1) + '"><div class="item-scroll"><table><thead><tr>' + items.map(c => '<th>' + escape(c.label) + '</th>').join('') + '</tr></thead><tbody>';
                     s.lines.forEach(l => {
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
-                            if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4382108.app.netsuite.com/core/media/media.nl?id=24230&c=4382108&h=IH_6SQ4VYeAu0pFkOMmf5qXj8CSBZWAU0A5XLbIcoYkJkseL' : 'https://4382108.app.netsuite.com/core/media/media.nl?id=24231&c=4382108&h=YnSYg6zHZBKBjFQ6yI7HCuuSDbzV1x356tga3ZAREJ8Ix3f3') + '">' + '</button></td>';
+                            if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
                             if (!c.join && c.name === 'receivinglocation') {
-                                const status = draft && draft.qcStatus !== undefined ? draft.qcStatus : l.qcInitial;
                                 const value = draft && draft.locationId !== undefined ? draft.locationId : l.detail.locationId;
-                                return '<td class="' + (draft && draft.locationId !== undefined ? 'dirty' : '') + '"><select aria-label="Receiving Location" data-location="' + s.id + ':' + l.id + '"' + (busy || status !== '2' ? ' disabled' : '') + '>' + options(data.locations || [], value) + '</select></td>';
+                                return '<td class="' + (draft && draft.locationId !== undefined ? 'dirty' : '') + '"><select aria-label="Receiving Location" data-location="' + s.id + ':' + l.id + '"' + (busy ? ' disabled' : '') + '>' + options(data.locations || [], value) + '</select></td>';
+                            }
+                            if (c.name === 'custrecord_mi_open_issue') {
+                                const value = draft && draft.openIssue !== undefined ? draft.openIssue : l.openIssueOriginal;
+                                return '<td><select aria-label="Open Issue" data-issue="' + s.id + ':' + l.id + '"' + (busy ? ' disabled' : '') + '>' + options(openIssueOptions,value) + '</select></td>';
                             }
                             if (c.name === 'custrecord_mi_qc_status') {
                                 const value = draft && draft.qcStatus !== undefined ? draft.qcStatus : l.qcInitial;
@@ -668,7 +887,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         }
         async function load(discard) {
             if (busy) return;
-            if (discard && Object.keys(edits).length && !confirm('Discard pending line changes and refresh?')) return;
+            if (discard && Object.keys(edits).length && !confirm('Discard pending changes and refresh?')) return;
             if (discard) edits = {};
             setBusy(true); message('Loading shipments…');
             try { data = await request('list'); defaultQcDrafts(); message(''); render(); }
@@ -686,7 +905,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 case 'item': return escape(active.item);
                 case 'location': return escape(active.location);
                 case 'inventorynumber': return escape(row.number);
-                case 'binnumber': return escape((active.bins.find(b => b.id === row.bin) || {}).name || row.bin);
                 case 'status': return escape((active.statuses.find(v => v.id === row.status) || {}).name || row.status);
                 case 'expirationdate': return escape(row.expiry);
                 case 'quantity': return escape(row.quantity);
@@ -694,8 +912,13 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             }
         }
         function showDetail() {
-            const required = [['inventorynumber','Number'],['binnumber','Bin Number'],['expirationdate','Expiration Date'],['quantity','Quantity'],['status','Status']];
-            const columns = active.columns.slice();
+const required = [
+    ['inventorynumber','Number'],
+    ['expirationdate','Expiration Date'],
+    ['quantity','Quantity'],
+    ['status','Status']
+];
+const columns = active.columns.filter(c => c.name !== 'binnumber');
             required.forEach(([name,label]) => { if (!columns.some(c => c.name === name)) columns.push({name,label}); });
             const label = (name,fallback) => escape((columns.find(c => c.name === name) || {}).label || fallback);
             const numberField = active.rules.lot || active.rules.serial ? '<label>' + label('inventorynumber','Serial/Lot Number') + '<input id="inv-number"></label>' : '';
@@ -703,18 +926,23 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             const binField = active.rules.bins ? '<label>' + label('binnumber','Bin') + '<select id="inv-bin">' + options(active.bins,'') + '</select></label>' : '';
             const statusField = active.rules.statuses ? '<label>' + label('status','Status') + '<select id="inv-status">' + options(active.statuses,'') + '</select></label>' : '';
             $('detailBody').innerHTML = '<div class="hint">Quantities in ' + escape(active.units.name || 'base units') + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
-                '<div class="inv-entry">' + numberField + expiryField + binField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
+                '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
                 '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
             active.editIndex = null;
             updateTotal();
         }
         function addInventoryRow() {
             const value = id => $(id) ? $(id).value.trim() : '';
-            const row = {number:value('inv-number'),expiry:value('inv-expiry'),bin:value('inv-bin'),status:value('inv-status'),quantity:Number(value('inv-qty'))};
+            const row = {
+    number: value('inv-number'),
+    expiry: value('inv-expiry'),
+    status: value('inv-status'),
+    quantity: Number(value('inv-qty'))
+};
             let error = '';
             if (!Number.isFinite(row.quantity) || row.quantity <= 0) error = 'Enter Quantity greater than zero.';
             if ((active.rules.lot || active.rules.serial) && !row.number) error = 'Enter Serial/Lot Number.';
-            if (active.rules.bins && !row.bin) error = 'Select Bin.';
+         //   if (active.rules.bins && !row.bin) error = 'Select Bin.';
             if (active.rules.statuses && !row.status) error = 'Select Status.';
             if (active.rules.serial && row.quantity !== 1) error = 'Serial quantity must be 1.';
             if ($('inv-expiry') && !$('inv-expiry').checkValidity()) error = 'Enter a valid expiration date.';
@@ -723,7 +951,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             if (total-active.max > 0.00000001) error = 'Inventory detail quantity cannot be more than ' + active.max + '.';
             if (active.rules.serial && otherRows.some(r => r.number.toLowerCase() === row.number.toLowerCase())) error = 'This serial number already exists.';
             if (error) { $('detailError').textContent = error; return false; }
-            const duplicate = active.rules.lot && active.editIndex === null ? active.rows.find(r => r.number.toLowerCase() === row.number.toLowerCase() && r.bin === row.bin && r.status === row.status && r.expiry === row.expiry) : null;
+            const duplicate = active.rules.lot && active.editIndex === null ? active.rows.find(r => r.number.toLowerCase() === row.number.toLowerCase() && r.status === row.status && r.expiry === row.expiry) : null;
             if (duplicate) {
                 if (!confirm('This lot number already exists. Click OK to merge and add the quantity.')) return;
                 duplicate.quantity = Number(duplicate.quantity) + row.quantity;
@@ -746,14 +974,14 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         function closeDetail() { $('modal').hidden = true; active = null; }
         function stageDetail() {
             if (active.editIndex !== null && !addInventoryRow()) return;
-            if (['inv-number','inv-expiry','inv-bin','inv-status','inv-qty'].some(id => $(id) && $(id).value)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
+            if (['inv-number','inv-expiry','inv-status','inv-qty'].some(id => $(id) && $(id).value)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
             let total = 0; const serials = new Set();
             for (const row of active.rows) {
                 const q = Number(row.quantity);
                 let error = '';
                 if (!Number.isFinite(q) || q <= 0) error = 'Enter a quantity greater than zero on every row.';
                 if ((active.rules.lot || active.rules.serial) && !row.number.trim()) error = 'Enter each lot/serial number.';
-                if (active.rules.bins && !row.bin) error = 'Select each bin.';
+              //  if (active.rules.bins && !row.bin) error = 'Select each bin.';
                 if (active.rules.statuses && !row.status) error = 'Select each status.';
                 if (active.rules.serial && (q !== 1 || serials.has(row.number.trim().toLowerCase()))) error = 'Use unique serial numbers with quantity 1.';
                 serials.add(row.number.trim().toLowerCase()); total += q;
@@ -764,25 +992,33 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             const draft = edits[k] || {shipmentId:active.shipmentId,lineId:active.lineId,itemId:active.itemId,poId:active.poId,inventoryId:active.inventory.id};
             if (JSON.stringify(active.rows) === JSON.stringify(active.inventory.rows)) { delete draft.rows; delete draft.snapshot; }
             else { draft.rows = active.rows; draft.snapshot = active.snapshot; }
-            if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined) edits[k] = draft;
+            if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined || draft.openIssue !== undefined) edits[k] = draft;
             else delete edits[k];
             closeDetail(); render();
         }
         async function submit() {
             if (busy || !Object.keys(edits).length) return;
-            setBusy(true); message('Validating and saving changed lines…');
+            setBusy(true); message('Validating and saving changes…');
             const groups = {};
             Object.values(edits).forEach(e => { if (!groups[e.shipmentId]) groups[e.shipmentId] = []; groups[e.shipmentId].push(e); });
             let saved = 0;
             try {
                 for (const [shipmentId,lines] of Object.entries(groups)) {
-                    await request('save', {}, {shipmentId,lines:mergeChanges(lines)});
+                    const header = lines.find(l => l.lineId === 'header');
+                    const payload = {shipmentId,lines:mergeChanges(lines.filter(l => l.lineId !== 'header'))};
+                    if (header) headerEdits.forEach(config => {
+                        if (header[config.key] !== undefined) {
+                            payload[config.key] = header[config.key];
+                            payload[config.original] = header[config.original];
+                        }
+                    });
+                    await request('save', {}, payload);
                     lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
                     saved++;
                 }
                 data = await request('list');
                 defaultQcDrafts();
-                message('Line changes saved for ' + saved + ' shipment(s).');
+                message('Changes saved for ' + saved + ' shipment(s).');
             } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
             finally { setBusy(false); render(); }
         }
@@ -802,32 +1038,50 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         $('clear').onclick = () => { Object.keys(selected).forEach(name => { selected[name] = ''; $('filter-'+name).value = ''; }); hideChoices(); render(); };
         $('submit').onclick = submit;
         $('shipments').onchange = event => {
+            if (event.target.dataset.header) {
+                if (busy) return;
+                const shipmentId = event.target.dataset.shipment;
+                const config = headerEdits.find(config => config.key === event.target.dataset.header);
+                if (!config) return;
+                const shipment = data.shipments.find(s => s.id === shipmentId);
+                const column = data.columns.find(c => !c.join && c.name === config.field);
+                const original = ((shipment.cells[column.key] || [])[0] || {}).value || '';
+                const k = key(shipmentId,'header');
+                const draft = edits[k] || {shipmentId,lineId:'header'};
+                if (event.target.value === original) { delete draft[config.key]; delete draft[config.original]; }
+                else { draft[config.key] = event.target.value; draft[config.original] = original; }
+                if (headerEdits.some(config => draft[config.key] !== undefined)) edits[k] = draft;
+                else delete edits[k];
+                render();
+                return;
+            }
             const isStatus = !!event.target.dataset.qc;
-            const target = event.target.dataset.qc || event.target.dataset.location;
+            const isIssue = !!event.target.dataset.issue;
+            const target = event.target.dataset.qc || event.target.dataset.location || event.target.dataset.issue;
             if (!target || busy) return;
             const [shipmentId,lineId] = target.split(':');
             const shipment = data.shipments.find(s => s.id === shipmentId);
             const line = shipment.lines.find(l => l.id === lineId);
             const selectedValue = event.target.value;
-            shipment.lines.filter(l => l.itemId === line.itemId && l.poId === line.poId && l.detail.inventory.id === line.detail.inventory.id).forEach(l => {
+            shipment.lines.filter(l => l.id === line.id).forEach(l => {
                 const k = key(shipmentId,l.id);
                 const draft = edits[k] || {shipmentId,lineId:l.id,itemId:l.itemId,poId:l.poId,inventoryId:l.detail.inventory.id};
                 const stageLocation = value => {
                     if (value === l.detail.locationId) { delete draft.locationId; delete draft.locationOriginal; }
                     else { draft.locationId = value; draft.locationOriginal = l.detail.locationId; }
                 };
-                if (isStatus) {
+                if (isIssue) {
+                    if (selectedValue === l.openIssueOriginal) { delete draft.openIssue; delete draft.openIssueOriginal; }
+                    else { draft.openIssue = selectedValue; draft.openIssueOriginal = l.openIssueOriginal; }
+                } else if (isStatus) {
                     l.qcInitial = selectedValue;
                     if (selectedValue === l.qcOriginal) { delete draft.qcStatus; delete draft.qcOriginal; }
                     else { draft.qcStatus = selectedValue; draft.qcOriginal = l.qcOriginal; }
                     if (selectedValue === '2') stageLocation('435');
-                    else { delete draft.locationId; delete draft.locationOriginal; }
                 } else {
-                    const status = draft.qcStatus !== undefined ? draft.qcStatus : l.qcInitial;
-                    if (status !== '2') return;
                     stageLocation(selectedValue);
                 }
-                if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined) edits[k] = draft;
+                if (draft.rows !== undefined || draft.qcStatus !== undefined || draft.locationId !== undefined || draft.openIssue !== undefined) edits[k] = draft;
                 else delete edits[k];
             });
             render();
@@ -845,7 +1099,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             if (event.target.dataset.remove !== undefined) { active.rows.splice(Number(event.target.dataset.remove),1); showDetail(); }
             if (event.target.dataset.edit !== undefined) {
                 active.editIndex = Number(event.target.dataset.edit); const row = active.rows[active.editIndex];
-                [['inv-number','number'],['inv-expiry','expiry'],['inv-bin','bin'],['inv-status','status'],['inv-qty','quantity']].forEach(([id,field]) => { if ($(id)) $(id).value = row[field]; });
+                [['inv-number','number'],['inv-expiry','expiry'],['inv-status','status'],['inv-qty','quantity']].forEach(([id,field]) => { if ($(id)) $(id).value = row[field]; });
                 $('addRow').textContent = 'Update Row';
             }
         };
