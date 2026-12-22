@@ -649,8 +649,9 @@ function itemRules(itemId) {
     function writeAssignments(shipment, index, rows, detail) {
         if (!rows.length) {
             if (shipment.hasSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index})) {
+                const inv = shipment.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
+                for (let i = inv.getLineCount({sublistId:'inventoryassignment'}) - 1; i >= 0; i--) inv.removeLine({sublistId:'inventoryassignment',line:i});
                 shipment.removeSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:index});
-                shipment.setSublistValue({sublistId:'items',fieldId:'inventorydetail',line:index,value:null});
             }
             return;
         }
@@ -812,7 +813,7 @@ const identity = row => JSON.stringify([
             transitChanged = true;
             headerChanges.push(TRANSIT_FIELD);
         }
-        const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
+        const id = shipment.save({enableSourcing: !payload.lines.some(l=>l.rows && !l.rows.length), ignoreMandatoryFields: false});
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
     }
