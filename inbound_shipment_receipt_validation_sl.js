@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
-(search, record, runtime, url, file, log, format, crypto, encode) => {
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode','N/cache'],
+(search, record, runtime, url, file, log, format, crypto, encode, cache) => {
     const TITLE = 'Inbound Shipment Receipt Validation (Admin)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
@@ -79,16 +79,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const anonymous = ['', '0', '-4', 'null', 'undefined'].includes(userId.trim());
         const external = externalUrl || anonymous;
         if (!external) return {userId, external:false};
-        const secret = text(runtime.getCurrentScript().getParameter({name:'custscript_portal_secret'}) || 'change-me');
         const empid = text(p.empid), ts = text(p.ts), sig = text(p.sig);
         const age = Date.now() - Number(ts);
         let valid = /^[1-9]\d*$/.test(empid) && /^\d+$/.test(ts) && /^[a-f0-9]{64}$/i.test(sig) &&
             Number.isSafeInteger(Number(ts)) && age >= 0 && age <= TOKEN_TTL_MS;
-        if (valid) {
-            const hash = crypto.createHash({algorithm:crypto.HashAlg.SHA256});
-            hash.update({input:empid + '|' + ts + '|' + secret});
-            valid = hash.digest({outputEncoding:encode.Encoding.HEX}) === sig;
-        }
+        if (valid) valid = cache.getCache({name:'mi_sb1_ibs_portal_v1',scope:cache.Scope.PUBLIC}).get({key:'ibs_'+sig}) === empid+'|'+ts;
         if (!valid) {
             denyAccess(context, 'Session expired or login required. Please log in again.', true);
             return null;
@@ -811,20 +806,13 @@ const identity = row => JSON.stringify([
             transitChanged = true;
             headerChanges.push(TRANSIT_FIELD);
         }
-        let id;
-        if (!headerChanges.length && !transitChanged && payload.lines.length===1 && payload.lines[0].rows?.length===0 && Object.keys(payload.lines[0]).every(k=>['shipmentId','lineId','itemId','poId','inventoryId','rows','snapshot'].includes(k))) {
-            const change=payload.lines[0];
-            const rec=record.load({type:'inboundshipment',id:shipmentId,isDynamic:true});
-            const line=findLine(rec,change.lineId,change.inventoryId,change.poId);
-            if (currentSearchSnapshot(shipmentId,change.poId,change.itemId,change.inventoryId,change.lineId)!==change.snapshot) throw Error('Inventory changed. Refresh and retry.');
-            rec.selectLine({sublistId:'items',line});
-            rec.removeCurrentSublistSubrecord({sublistId:'items',fieldId:'inventorydetail'});
-            rec.setCurrentSublistValue({sublistId:'items',fieldId:'inventorydetail',value:''});
-            rec.commitLine({sublistId:'items'});
-            id=rec.save();
-            const checked=record.load({type:'inboundshipment',id, isDynamic:false});
-            if (readAssignments(checked,findLine(checked,change.lineId)).rows.length) throw Error('NetSuite retained the original inventory assignment.');
-        } else id=shipment.save({enableSourcing:true,ignoreMandatoryFields:false});
+        const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
+        if(payload.lines.some(line=>line.rows && !line.rows.length)){
+            const reload=record.load({type:'inboundshipment',id,isDynamic:false});
+            for(const line of payload.lines.filter(l=>l.rows && !l.rows.length)){
+                if(readAssignments(reload,findLine(reload,line.lineId)).rows.length) throw Error('NetSuite retained the last inventory assignment. Refresh to review the saved shipment.');
+            }
+        }
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
     }
