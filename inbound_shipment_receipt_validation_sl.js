@@ -135,7 +135,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            if(!session.external && action==='pendingPhotos') result=pendingPhotos();
+            else if(!session.external && action==='linkedPhotos' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            else if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
@@ -159,6 +161,17 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 
     // Load the configured search; keep its existing filters and column labels.
     const PHOTO_FOLDER=506083;
+    const WAITING='[IBS pending] ';
+    function pendingPhotos(){
+        if(runtime.accountId.toUpperCase()!=='4975346_SB1')throw Error('Wrong account');
+        const groups={};
+        search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['description','startswith',WAITING.trim()]],
+            columns:['name',search.createColumn({name:'internalid',sort:search.Sort.ASC})]}).run().getRange({start:0,end:100}).forEach(r=>{
+            const match=/^IBS([1-9][0-9]*)_(container|line[0-9]+)_[0-9a-f]{32}[.]jpg$/.exec(r.getValue('name'));
+            if(match)(groups[match[1]]||(groups[match[1]]=[])).push(String(r.id));
+        });
+        return groups;
+    }
     function shipmentPhotos(action,p,actor) {
         if(runtime.accountId.toUpperCase()!=='4975346_SB1') throw Error('Check photo storage configuration.');
         const id=validId(p.shipmentId),line=p.lineId?validId(p.lineId):'';
@@ -175,10 +188,25 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const prefix='IBS'+id+'_'+target+'_';
         const owned=photos.filter(x=>x.target===target);
         if(action==='photoList'&&p.photoNames==='T'){
-            return photos.map(x=>{
+            return photos.filter(x=>!p.pendingIds||p.pendingIds.split(',').includes(String(x.id))).map(x=>{
                 if(!/^(container|line[0-9]+)$/.test(x.target)||!/^[a-f0-9]{32}$/.test(x.token))throw Error('Invalid photo index.');
                 return 'IBS'+id+'_'+x.target+'_'+x.token+'.jpg';
             });
+        }
+        if(action==='linkedPhotos'){
+            let count=0;
+            for(const x of photos){
+                if(!p.ids.includes(String(x.id)))continue;
+                const f=file.load({id:validId(x.id)});
+                if(Number(f.folder)!==PHOTO_FOLDER||f.name!=='IBS'+id+'_'+x.target+'_'+x.token+'.jpg'||!p.names.includes(f.name))continue;
+                if((f.description||'').startsWith(WAITING)){
+                    f.description=f.description.slice(WAITING.length);
+                    f.save();
+                }
+                count++;
+                if(count===15)break;
+            }
+            return count;
         }
         if(action==='photoList')return owned.map(x=>String(x.id));
         if(action==='photoRead'){
@@ -195,7 +223,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if(existing)return String(existing.id);
         if(photos.length>=800)throw Error('The shipment photo index is full.');
         const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
-            description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
+            description:WAITING+'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
         const fileId=f.save();
         try{
             photos.push({target,id:String(fileId),token:p.token});
@@ -1748,8 +1776,11 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         retryFiles.type='button';retryFiles.textContent='Sync to Files';retryFiles.hidden=!internalFiles;
         done.before(retryFiles);
         async function syncFiles(){
-            const id=ctx.params.shipmentId;
-            if(!internalFiles){notice.textContent='Photos saved in gallery. Files sync requires an internal NetSuite session.';return;}
+            if(!internalFiles){notice.textContent='Photos saved. Queued for automatic linking to Files when an internal validation view is open.';return;}
+            await withFileLock(()=>linkPhotos(ctx.params.shipmentId,notice));
+        }
+        const withFileLock=fn=>navigator.locks?navigator.locks.request('mi-ibs-files',fn):fn();
+        async function linkPhotos(id,notice,ids){
             const frame=document.createElement('iframe');
             frame.style.cssText='position:fixed;left:-10000px;top:0;width:1450px;height:860px';
             const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -1776,7 +1807,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             const contains=(panel,name)=>Array.from(panel().querySelectorAll('button[aria-label]')).some(el=>el.getAttribute('aria-label')===name);
             try{
                 notice.textContent='Checking Communication → Files…';
-                const names=await request('photoList',{shipmentId:id,photoNames:'T'});
+                const names=await request('photoList',{shipmentId:id,photoNames:'T',pendingIds:ids?ids.join(','):''});
                 if(!names.length){notice.textContent='No shipment photos to sync.';return;}
                 let panel=await openFiles(),added=0;
                 for(const name of names){
@@ -1800,11 +1831,36 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 if(added){notice.textContent='Verifying Files…';panel=await openFiles();}
                 const verified=names.filter(name=>contains(panel,name)).length;
                 if(verified!==names.length)throw Error('verification '+verified+'/'+names.length);
+                const fileIds=ids||(await request('pendingPhotos',{}))[id]||[];
+                if(fileIds.length)await request('linkedPhotos',{}, {shipmentId:id,ids:fileIds,names});
                 notice.textContent=verified+' shipment photos verified in Communication → Files. '+added+' added.';
             }catch(e){notice.textContent='Gallery saved. Files sync incomplete ('+e.message+'). Retry Sync to Files.';}
             finally{frame.remove();}
         }
         retryFiles.onclick=async()=>{lock(true);try{await syncFiles();}finally{lock(false);}};
+
+        if(internalFiles){
+            const progress=document.createElement('div');
+            progress.setAttribute('role','status');
+            progress.style.cssText='font:13px Arial;padding:6px 14px;background:#e4f1ff;color:#143554';
+            progress.hidden=true;
+            $('message').before(progress);
+            async function drainPhotos(){
+                try{
+                    if(!working&&!busy)await withFileLock(async()=>{
+                        const queue=await request('pendingPhotos',{});
+                        progress.hidden=true;
+                        for(const [id,ids] of Object.entries(queue)){
+                            if(working||busy)break;
+                            progress.hidden=false;
+                            await linkPhotos(id,progress,ids.slice(0,15));
+                        }
+                    });
+                }catch(e){progress.hidden=false;progress.textContent='Automatic photo linking will retry. '+e.message;}
+                finally{setTimeout(drainPhotos,60000);}
+            }
+            setTimeout(drainPhotos,6000);
+        }
 
         attach.onclick=async()=>{
             stopCamera();lock(true);let count=0;const total=ctx.pending.length;
