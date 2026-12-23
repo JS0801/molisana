@@ -135,7 +135,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(!session.external && action==='pendingPhotos') result=pendingPhotos();
+            if(!session.external && action==='pendingPhotos') result=pendingPhotos(context.request.parameters);
             else if(!session.external && action==='linkedPhotos' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
@@ -162,10 +162,12 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     // Load the configured search; keep its existing filters and column labels.
     const PHOTO_FOLDER=506083;
     const WAITING='[IBS pending] ';
-    function pendingPhotos(){
+    function pendingPhotos(p){
         if(runtime.accountId.toUpperCase()!=='4975346_SB1')throw Error('Wrong account');
         const groups={};
-        search.create({type:'file',filters:[['folder','anyof',PHOTO_FOLDER],'AND',['description','startswith',WAITING.trim()]],
+        const filters=[['folder','anyof',PHOTO_FOLDER],'AND',['description','startswith',WAITING.trim()]];
+        if(p.shipmentId)filters.push('AND',['name','startswith','IBS'+validId(p.shipmentId)+'_']);
+        search.create({type:'file',filters,
             columns:['name',search.createColumn({name:'internalid',sort:search.Sort.ASC})]}).run().getRange({start:0,end:100}).forEach(r=>{
             const match=/^IBS([1-9][0-9]*)_(container|line[0-9]+)_[0-9a-f]{32}[.]jpg$/.exec(r.getValue('name'));
             if(match)(groups[match[1]]||(groups[match[1]]=[])).push(String(r.id));
@@ -1776,7 +1778,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         retryFiles.type='button';retryFiles.textContent='Sync to Files';retryFiles.hidden=!internalFiles;
         done.before(retryFiles);
         async function syncFiles(){
-            if(!internalFiles){notice.textContent='Photos saved. Queued for automatic linking to Files when an internal validation view is open.';return;}
+            if(!internalFiles){notice.textContent='Photos saved. Files link automatically while the shipment is open in NetSuite or an internal validation view is open.';return;}
             await withFileLock(()=>linkPhotos(ctx.params.shipmentId,notice));
         }
         const withFileLock=fn=>navigator.locks?navigator.locks.request('mi-ibs-files',fn):fn();
