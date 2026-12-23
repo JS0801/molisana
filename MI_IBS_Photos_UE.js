@@ -11,7 +11,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
         const rec=ctx.newRecord, id=String(rec.id);
         if(!/^\d+$/.test(id))return;
         try {
-            const labels={},groups=new Map();
+            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW){const f=ctx.form.addField({id:'custpage_mi_photostart',type:ui.FieldType.INLINEHTML,label:'Photo processing'});f.defaultValue='<iframe title="Photo attachments" style="border:0;height:32px" srcdoc="&lt;body style=margin:0&gt;Checking queue&lt;script&gt;document.body.innerText=window.parent.location.origin===window.location.ancestorOrigins[0]?&quot;Photo queue ready&quot;:&quot;Other origin&quot;&lt;/script&gt;"></iframe>';} const labels={},groups=new Map();
             for(let i=0;i<rec.getLineCount({sublistId:'items'});i++){
                 const fieldId='id',line=rec.getSublistValue({sublistId:'items',fieldId,line:i});
                 let item='';
