@@ -135,7 +135,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
@@ -164,7 +164,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const id=validId(p.shipmentId),line=p.lineId?validId(p.lineId):'';
         const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
         const extra=[search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id})];
-        if(action==='attachPhoto') extra.push(search.createFilter({name:'status',operator:search.Operator.ANYOF,values:'inTransit'}));
+        if(action==='attachPhoto'||action==='removePhoto') extra.push(search.createFilter({name:'status',operator:search.Operator.ANYOF,values:'inTransit'}));
         scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat(extra);
         if(!scope.run().getRange({start:0,end:1}).length)throw Error('Shipment unavailable or no longer editable. Refresh.');
         const shipment=record.load({type:'inboundshipment',id});
@@ -181,36 +181,44 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPGIMAGE) throw Error('Photo unavailable.');
             return f.getContents();
         }
+        const saveIndex=()=>{
+            const value=JSON.stringify(photos);
+            if(value.length>100000)throw Error('Shipment photo field is full.');
+            shipment.setValue({fieldId,value});
+            shipment.save({enableSourcing:false,ignoreMandatoryFields:false});
+        };
+        const selected=action==='removePhoto'?validId(p.fileId):(p.replaceId?validId(p.replaceId):'');
+        const index=selected?photos.findIndex(x=>x.target===target&&String(x.id)===selected):-1;
+        if(action==='removePhoto'){
+            if(index<0)throw Error('Photo already changed. Reopen the gallery.');
+            photos.splice(index,1);
+            saveIndex();
+            log.audit({title:'IBS photo reference removed',details:{id,target,fileId:selected,actor}});
+            return {removed:selected};
+        }
         const bytes=p.jpeg;
         if(typeof bytes!=='string'||bytes.length>1500000||!bytes.startsWith('/9j/')||bytes.length%4||/[^A-Za-z0-9+/=]/.test(bytes))throw Error('Choose a smaller JPEG image.');
         if(!/^[a-f0-9]{32}$/.test(p.token))throw Error('Invalid photo identifier.');
         const name=prefix+p.token+'.jpg';
         const existing=owned.find(x=>x.token===p.token);
-        if(existing)return {fileId:String(existing.id),attached:null};
-        if(photos.length>=800)throw Error('The shipment photo index is full.');
+        if(existing)return {fileId:String(existing.id)};
+        if(selected&&index<0)throw Error('Photo already changed. Reopen the gallery.');
+        if(index<0&&photos.length>=800)throw Error('The shipment photo index is full.');
+        const shipmentNo=shipment.getValue({fieldId:'shipmentnumber'})||'';
         const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
-            description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
+            description:'Inbound shipment '+shipmentNo+' (ID '+id+') · '+(line?'Item image · Line key '+line:'Container image')+' · Employee '+actor});
         const fileId=f.save();
         try{
-            photos.push({target,id:String(fileId),token:p.token});
-            shipment.setValue({fieldId,value:JSON.stringify(photos)});
-            shipment.save({enableSourcing:false,ignoreMandatoryFields:false});
+            const entry={target,id:String(fileId),token:p.token};
+            if(index<0)photos.push(entry);
+            else photos[index]=entry;
+            saveIndex();
         }catch(e){
             try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
             throw e;
         }
-        // The gallery save is independent of the native Files attachment.
-        try{
-            record.attach({
-                record:{type:'file',id:fileId},
-                to:{type:'inboundshipment',id}
-            });
-        }catch(e){
-            log.error({title:'IBS record.attach failed',details:{id,line,fileId,actor,code:e.name,message:e.message}});
-            return {fileId:String(fileId),attached:false};
-        }
-        log.audit({title:'IBS photo attached',details:{id,line,fileId,actor}});
-        return {fileId:String(fileId),attached:true};
+        log.audit({title:index<0?'IBS photo saved':'IBS photo replaced',details:{id,target,fileId,previousId:selected,actor}});
+        return {fileId:String(fileId)};
     }
 
     function readSearch(filters = {}) {
@@ -1662,7 +1670,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         camera.innerHTML='<div class="pic-head"><strong></strong><button type="button" aria-label="Close photos">×</button></div>'+
             '<video autoplay muted playsinline hidden></video><div class="pic-tools"><button type="button" id="takePhoto">Start camera</button><button type="button" id="pickPhoto">Choose photos</button></div>'+
             '<input type="file" accept="image/*" multiple hidden><p role="status"></p><div class="pic-grid"></div>'+
-            '<div class="pic-tools"><button type="button" id="attachPhotos" disabled>Attach photos</button><button type="button" id="donePhotos">Done</button></div>';
+            '<div class="pic-tools"><button type="button" id="attachPhotos" disabled>Save photos</button><button type="button" id="donePhotos">Done</button></div>';
         document.body.append(camera);
         const picker=camera.querySelector('input'), video=camera.querySelector('video'), notice=camera.querySelector('[role=status]'),grid=camera.querySelector('.pic-grid');
         const take=$('takePhoto'),choose=$('pickPhoto'),attach=$('attachPhotos'),done=$('donePhotos');
@@ -1676,22 +1684,55 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             take.disabled=choose.disabled=done.disabled=camera.querySelector('button').disabled=v;
             grid.querySelectorAll('button').forEach(b=>b.disabled=v);
             attach.disabled=v||!ctx.pending.length;
-            attach.textContent='Attach photos'+(ctx.pending.length?' ('+ctx.pending.length+')':'');
+            attach.textContent='Save photos'+(ctx.pending.length?' ('+ctx.pending.length+')':'');
         }
-        function card(src,label,entry){
+        function savedControls(tile,fileId){
+            if(choose.hidden)return;
+            const remove=document.createElement('button'),replace=document.createElement('button');
+            remove.type=replace.type='button';
+            remove.textContent='Remove';replace.textContent='Replace';
+            remove.onclick=async()=>{
+                if(working||!confirm('Remove this photo from the shipment? The original file will stay in the File Cabinet.'))return;
+                lock(true);
+                try{
+                    await request('removePhoto',{}, {...ctx.params,fileId});
+                    tile.remove();notice.textContent='Photo removed from this shipment.';
+                }catch(e){notice.textContent=e.message;}
+                finally{lock(false);}
+            };
+            replace.onclick=()=>{
+                if(working)return;
+                const input=document.createElement('input'),session=ctx;
+                input.type='file';input.accept='image/*';
+                input.onchange=async()=>{
+                    if(ctx!==session||working||!input.files.length)return;
+                    lock(true);
+                    try{
+                        await stageFile(input.files[0],{tile,fileId});
+                        tile.hidden=true;
+                        notice.textContent='Review the replacement, then save photos.';
+                    }catch(e){notice.textContent=e.message;}
+                    finally{lock(false);}
+                };
+                input.click();
+            };
+            tile.append(replace,remove);
+        }
+        function card(src,label,entry,fileId){
             const tile=document.createElement('div'),img=new Image(),cap=document.createElement('span');
             img.src=src;img.alt=label;img.onclick=()=>img.classList.toggle('zoom');
             cap.textContent=label;tile.append(img,cap);
             if(entry){
                 const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';
-                remove.onclick=()=>{if(!working){ctx.pending=ctx.pending.filter(x=>x!==entry);tile.remove();lock(false);}};
+                remove.onclick=()=>{if(!working){if(entry.old)entry.old.tile.hidden=false;ctx.pending=ctx.pending.filter(x=>x!==entry);tile.remove();lock(false);}};
                 tile.append(remove);entry.tile=tile;
-            }
+                if(entry.old)remove.textContent='Cancel replacement';
+            }else savedControls(tile,fileId);
             grid.prepend(tile);
         }
         function closePhotos(e){
             if(e)e.preventDefault();
-            if(working||ctx.pending.length&&!confirm('Discard unattached photos?'))return;
+            if(working||ctx.pending.length&&!confirm('Discard unsaved photos?'))return;
             stopCamera();camera.close();ctx=null;grid.replaceChildren();
         }
         done.onclick=camera.querySelector('button').onclick=camera.oncancel=closePhotos;
@@ -1709,12 +1750,19 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 notice.textContent=ids.length?ids.length+' in gallery':'No photos saved yet.';
                 for(const fileId of ids){
                     if(ctx!==session)return;
-                    const jpeg=await request('photoRead',{...session.params,fileId});
-                    if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Saved');
+                    try{
+                        const jpeg=await request('photoRead',{...session.params,fileId});
+                        if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Saved',null,fileId);
+                    }catch(e){
+                        if(ctx===session){
+                            const tile=document.createElement('div');tile.textContent='Photo unavailable';
+                            savedControls(tile,fileId);grid.append(tile);
+                        }
+                    }
                 }
             }catch(e){if(ctx===session)notice.textContent='Could not load photos. '+e.message;}
         }
-        function stagePhoto(image,width,height){
+        function stagePhoto(image,width,height,old){
             const canvas=document.createElement('canvas'),scale=Math.min(1,1600/Math.max(width,height));
             canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
             const g=canvas.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,canvas.width,canvas.height);g.drawImage(image,0,0,canvas.width,canvas.height);
@@ -1722,8 +1770,8 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if(src.length>1500000)src=canvas.toDataURL('image/jpeg',0.58);
             if(src.length>1500000)throw Error('Photo too large. Choose a smaller image.');
             const token=Array.from(window.crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
-            const entry={token,jpeg:src.split(',')[1]};
-            ctx.pending.push(entry);card(src,'Ready',entry);notice.textContent='Review your photos, then attach them.';
+            const entry={token,old,jpeg:src.split(',')[1]};
+            ctx.pending.push(entry);card(src,old?'Replacement':'Ready',entry);notice.textContent='Review your photos, then save them.';
         }
         take.onclick=async()=>{
             const current=ctx;
@@ -1735,38 +1783,34 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             }catch(e){notice.textContent='Camera unavailable. Choose photos or allow camera access.';}
         };
         choose.onclick=()=>picker.click();
+        async function stageFile(f,old){
+            if(!f.type.startsWith('image/')||f.type==='image/svg+xml')throw Error('Choose a photo.');
+            const src=URL.createObjectURL(f);
+            try{
+                const img=new Image();img.src=src;await img.decode();stagePhoto(img,img.naturalWidth,img.naturalHeight,old);
+            }finally{URL.revokeObjectURL(src);}
+        }
         picker.onchange=async()=>{
             const files=Array.from(picker.files);picker.value='';lock(true);let failed=0;
-            for(const f of files){
-                const src=URL.createObjectURL(f);
-                try{
-                    if(!f.type.startsWith('image/')||f.type==='image/svg+xml')throw Error();
-                    const img=new Image();img.src=src;await img.decode();stagePhoto(img,img.naturalWidth,img.naturalHeight);
-                }catch(_){failed++;}finally{URL.revokeObjectURL(src);}
-            }
+            for(const f of files){try{await stageFile(f);}catch(_){failed++;}}
             if(failed)notice.textContent=failed+' image(s) could not be read. Try a JPEG or PNG.';
             lock(false);
         };
         attach.onclick=async()=>{
-            stopCamera();lock(true);let count=0,linked=0,failed=0;const total=ctx.pending.length;
+            stopCamera();lock(true);let count=0;const total=ctx.pending.length;
             try{
                 while(ctx.pending.length){
-                    const entry=ctx.pending[0];notice.textContent='Attaching '+(count+1)+' of '+total+'…';
-                    const result=await request('attachPhoto',{}, {...ctx.params,token:entry.token,jpeg:entry.jpeg});
+                    const entry=ctx.pending[0];notice.textContent='Saving '+(count+1)+' of '+total+'…';
+                    const result=await request('attachPhoto',{}, {...ctx.params,replaceId:entry.old?.fileId,token:entry.token,jpeg:entry.jpeg});
                     ctx.pending.shift();count++;
-                    if(result.attached===true)linked++;
-                    if(result.attached===false)failed++;
-                    entry.tile.querySelector('span').textContent=result.attached===true?'Attached':result.attached===false?'Saved in gallery only':'Previously saved';
+                    if(entry.old)entry.old.tile.remove();
+                    entry.tile.querySelector('span').textContent='Saved';
                     entry.tile.querySelector('button').remove();
+                    savedControls(entry.tile,result.fileId);
                 }
-            }catch(e){notice.textContent='Retry remaining photos. '+e.message;}
-            finally{
-                const summary=count+' saved in gallery. '+linked+' attached to Communication → Files.'+
-                    (failed?' '+failed+' failed to attach.':'')+
-                    (count>linked+failed?' '+(count-linked-failed)+' previously saved, attachment unverified.':'');
-                notice.textContent=summary+(ctx.pending.length?' '+notice.textContent:'');
-                lock(false);
-            }
+                notice.textContent=count+' saved in the shipment gallery.';
+            }catch(e){notice.textContent=count+' saved. '+e.message;}
+            finally{lock(false);}
         };
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
