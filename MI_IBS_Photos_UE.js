@@ -11,7 +11,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
         const rec=ctx.newRecord, id=String(rec.id);
         if(!/^\d+$/.test(id))return;
         try {
-            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW){ctx.form.clientScriptModulePath="./MI_IBS_PhotoLinks_CS.js";const f=ctx.form.addField({id:'custpage_mi_photostart',type:ui.FieldType.INLINEHTML,label:'Photo processing'});f.defaultValue='<div id="miPhotoStart">Checking photo queue</div>';} const labels={},groups=new Map();
+            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW){ctx.form.clientScriptModulePath="./MI_IBS_PhotoLinks_CS.js";ctx.form.addButton({id:"custpage_mi_ibs_photo_status",label:"Photo status",functionName:"pageInit"});const f=ctx.form.addField({id:'custpage_mi_photostart',type:ui.FieldType.INLINEHTML,label:'Photo processing'});f.defaultValue='<div id="miPhotoStart">Checking photo queue</div>';} const labels={},groups=new Map();
             for(let i=0;i<rec.getLineCount({sublistId:'items'});i++){
                 const fieldId='id',line=rec.getSublistValue({sublistId:'items',fieldId,line:i});
                 let item='';
