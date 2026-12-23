@@ -1456,13 +1456,18 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             const color = controlledStatus(row.status).color;
             return color ? '<tr class="controlled-row" style="--assignment-color:'+color+'">' : '<tr>';
         }
+        function assignmentStatusLabel(id) {
+            const label = controlledStatus(id).name;
+            const native = active.statuses.find(s => String(s.id) === String(id));
+            return native && native.name && native.name !== label ? label + ' (' + native.name + ')' : label;
+        }
         function inventoryCell(column, row) {
             switch(column.name) {
                 case 'internalid': return escape(active.inventory.id);
                 case 'item': return escape(active.item);
                 case 'location': return escape(active.location);
                 case 'inventorynumber': return escape(row.number);
-                case 'status': return escape(controlledStatus(row.status).name);
+                case 'status': return escape(assignmentStatusLabel(row.status));
                 case 'expirationdate': return escape(row.expiry);
                 case 'quantity': return escape(row.quantity);
                 default: return '—';
