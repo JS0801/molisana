@@ -28,9 +28,10 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                 button.append(String(count));
                 button.title='View '+count+' photos for line '+key;
                 button.setAttribute('aria-label',button.title);
-                button.onclick=event=>{
+                button.addEventListener('click',event=>{
+                    try{
                     event.stopPropagation();
-                    if(keyOf(cell)!==key)return;
+                    if(keyOf(cell)!==key){button.title='Line changed';return;}
                     const dialog=doc.createElement('dialog');
                     dialog.style.cssText='border:none;border-radius:12px;width:min(780px,85vw);max-height:78vh;padding:20px;color:#163451;font:14px Arial';
                     const close=doc.createElement('button');close.type='button';close.textContent='Close';close.style.float='right';
@@ -40,7 +41,8 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                     grid.style.cssText='display:flex;gap:10px;flex-wrap:wrap;margin-top:20px';
                     grid.append(template.content.cloneNode(true));dialog.append(close,heading,grid);
                     doc.body.append(dialog);dialog.showModal();
-                };
+                    }catch(error){button.title=String(error.message).slice(0,100);}
+                },true);
                 if(window.parent.getComputedStyle(cell).position==='static')cell.style.position='relative';
                 cell.style.paddingRight='65px';cell.append(button);
             }
