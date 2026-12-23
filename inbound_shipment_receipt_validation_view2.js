@@ -1741,7 +1741,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
             async function waitFor(test,stage){
                 const until=Date.now()+18000;
-                do{const result=test();if(result)return result;await pause(250);}while(Date.now()<until);
+                do{const result=await test();if(result)return result;await pause(250);}while(Date.now()<until);
                 throw Error(stage);
             }
             const url='/app/accounting/transactions/shipping/inboundshipment/inboundshipment.nl?id='+encodeURIComponent(id)+'&compid=4975346_SB1';
@@ -1759,14 +1759,32 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 await pause(1400);
                 return panel;
             }
-            const contains=(panel,name)=>Array.from(panel().querySelectorAll('button[aria-label]')).some(el=>el.getAttribute('aria-label')===name);
+            // NetSuite virtualizes the Files grid. Check each viewport before adding or verifying.
+            async function filenames(panel){
+                const names=new Set();
+                const root=panel(),win=root.ownerDocument.defaultView;
+                const grid=Array.from(root.querySelectorAll('div')).find(el=>el.clientHeight>40&&el.scrollHeight>el.clientHeight&&/auto|scroll/.test(win.getComputedStyle(el).overflowY));
+                const collect=()=>root.querySelectorAll('button[aria-label]').forEach(b=>names.add(b.getAttribute('aria-label')));
+                if(!grid){collect();return names;}
+                try{
+                    for(let pos=0;;pos+=Math.max(1,Math.floor(grid.clientHeight*0.8))){
+                        if(!grid.isConnected||!grid.clientHeight||pos>100000)throw Error('Incomplete Files list');
+                        grid.scrollTop=pos;
+                        await pause(300);
+                        collect();
+                        if(grid.scrollTop+grid.clientHeight>=grid.scrollHeight-1)break;
+                        if(pos>0&&grid.scrollTop<pos-1)throw Error('Files list unavailable');
+                    }
+                }finally{grid.scrollTop=0;}
+                return names;
+            }
             try{
                 notice.textContent='Checking Communication → Files…';
                 const names=await request('photoList',{shipmentId:id,photoNames:'T',pendingIds:ids?ids.join(','):''});
                 if(!names.length){notice.textContent='No shipment photos to sync.';return;}
                 let panel=await openFiles(),added=0;
                 for(const name of names){
-                    if(contains(panel,name))continue;
+                    if((await filenames(panel)).has(name))continue;
                     notice.textContent='Linking '+name.slice(-10)+' to Files…';
                     const input=panel().querySelector('input'),win=input.ownerDocument.defaultView;
                     const button=panel().querySelector('button[data-automation-id="NLMediaItemListMachine.addmediaitem"]');
@@ -1780,11 +1798,12 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     await pause(1800);
                     if(input.value!==name||button.disabled)throw Error('file selection');
                     button.click();
-                    await waitFor(()=>contains(panel,name),'attachment');
+                    await waitFor(async()=>(await filenames(panel)).has(name),'attachment');
                     added++;
                 }
                 if(added){notice.textContent='Verifying Files…';panel=await openFiles();}
-                const verified=names.filter(name=>contains(panel,name)).length;
+                const linked=await filenames(panel);
+                const verified=names.filter(name=>linked.has(name)).length;
                 if(verified!==names.length)throw Error('verification '+verified+'/'+names.length);
                 const fileIds=ids||(await request('pendingPhotos',{}))[id]||[];
                 if(fileIds.length)await request('linkedPhotos',{}, {shipmentId:id,ids:fileIds,names});
