@@ -895,7 +895,7 @@ const identity = row => JSON.stringify([
                 r.selectLine({sublistId,line});
                 if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
                     throw Error('NetSuite changed the inventory assignments for '+row.item);
-                r.cancelLine({sublistId});
+
             });
         }
         verifyReceipt();
