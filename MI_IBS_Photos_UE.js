@@ -56,6 +56,21 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
         const rec=ctx.newRecord, id=String(rec.id);
         if(!/^\d+$/.test(id))return;
         try {
+            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW&&String(runtime.getCurrentUser().id)==='12138'){
+                try{
+                    const line=rec.findSublistLineWithValue({sublistId:'items',fieldId:'id',value:15585});
+                    const idx=line>=0?line:rec.findSublistLineWithValue({sublistId:'items',fieldId:'id',value:'15585'});
+                    const inv=rec.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:idx});
+                    const result=[];
+                    const sublistId='inventoryassignment';
+                    for(let j=0;j<inv.getLineCount({sublistId});j++){
+                        const val=fieldId=>inv.getSublistValue({sublistId,fieldId,line:j});
+                        const txt=fieldId=>inv.getSublistText({sublistId,fieldId,line:j});
+                        result.push([txt('receiptinventorynumber'),val('quantity'),val('inventorystatus'),txt('inventorystatus')].join(' | '));
+                    }
+                    ctx.form.addField({id:'custpage_qa_assignment',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">SB1 QA 15585 | '+esc(result.join(' / '))+'</div>';
+                }catch(ex){ctx.form.addField({id:'custpage_qa_assignment_error',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">'+esc(ex.message)+'</div>';}
+            }
             const labels={},groups=new Map();
             for(let i=0;i<rec.getLineCount({sublistId:'items'});i++){
                 const fieldId='id',line=rec.getSublistValue({sublistId:'items',fieldId,line:i});
