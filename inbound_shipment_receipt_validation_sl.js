@@ -135,7 +135,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(!session.external && session.userId==='12138' && action==='inspectReceive'){const s=record.load({type:'inboundshipment',id:3191});const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3191,isDynamic:true});const checks=[];for(let i=0;i<5;i++){const a=readAssignments(s,i);const sublistId='receiveitems';r.selectLine({sublistId,line:i});const d=r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'});const vals=[];for(let j=0;j<a.rows.length;j++){let t=a.rows[j];if(!i)t.status="3";const sub='inventoryassignment';const get=fieldId=>d.getSublistValue({sublistId:sub,line:j,fieldId});const initial=get('inventorystatus');if(t.status&&String(initial)!==t.status){d.selectLine({sublistId:sub,line:j});d.setCurrentSublistValue({sublistId:sub,fieldId:'inventorystatus',value:Number(t.status)});d.commitLine({sublistId:sub});}vals.push([t.number,t.status,initial,get('inventorystatus')]);}r.setCurrentSublistValue({sublistId,fieldId:'receiveitem',value:true});r.setCurrentSublistValue({sublistId,fieldId:'quantitytobereceived',value:r.getSublistValue({sublistId,line:i,fieldId:'quantityremaining'})});r.commitLine({sublistId});r.selectLine({sublistId,line:i});vals.push(r.getCurrentSublistSubrecord({sublistId,fieldId:"inventorydetail"}).getSublistValue({sublistId:"inventoryassignment",line:0,fieldId:"inventorystatus"}));checks.push([s.getSublistValue({sublistId:'items',line:i,fieldId:'id'}),vals]);}const cols=['inboundshipmentitemid','receivinglocation','item','purchaseorder'].map(name=>search.createColumn({name})).concat(['inventorynumber','quantity','status','expirationdate'].map(name=>search.createColumn({name,join:'inventoryDetail'})));const actual=[];search.create({type:'inboundshipment',filters:[['internalid','anyof','3191']],columns:cols}).run().each(x=>{actual.push(cols.map((c,i)=>i===4?x.getText(c)||x.getValue(c):x.getValue(c)));return true;});result={checks,actual};}else if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
+            if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
                 result=receiveShipment(action,JSON.parse(context.request.body||'{}'),session);
             else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
@@ -755,7 +755,57 @@ const identity = row => JSON.stringify([
         return numbers;
     }
 
+    // The bulk record defaults statuses to Good. Use the saved IBS inventoryDetail
+    // join, since the IBS subrecord can omit inventorystatus even when populated.
+    function savedReceiptLines(id){
+        const cols=['inboundshipmentitemid','receivinglocation','item','purchaseorder'].map(name=>search.createColumn({name}))
+            .concat(['inventorynumber','quantity','status','expirationdate'].map(name=>search.createColumn({name,join:'inventoryDetail'})));
+        const source=new Map();
+        let count=0;
+        search.create({type:'inboundshipment',filters:[['internalid','anyof',id]],columns:cols}).run().each(result=>{
+            if(++count>=4000)throw Error('Too many inventory assignments to verify safely.');
+            const get=i=>text(result.getValue(cols[i]));
+            const key=get(0);
+            if(!source.has(key))source.set(key,{location:get(1),item:get(2),po:get(3),lots:[]});
+            const line=source.get(key);
+            if(line.location!==get(1)||line.item!==get(2)||line.po!==get(3))throw Error('Conflicting shipment data on line '+key);
+            if(Number(get(5))!==0)line.lots.push({lot:text(result.getText(cols[4])||get(4)),qty:Number(get(5)),status:get(6),
+                expiry:get(7)?isoDate(format.parse({value:get(7),type:format.Type.DATE})):''});
+            return true;
+        });
+        return source;
+    }
+
+    function alignReceiptLots(row,saved){
+        if(!saved||!saved.location||saved.location!==row.ids[2])return 'Receiving location differs from the shipment';
+        if(saved.item!==row.ids[0]||saved.po!==row.ids[1])return 'Item or PO differs from the shipment';
+        const pending=saved.lots.slice();
+        if(!pending.length||pending.length!==row.lots.length)return 'Check saved lot assignments and statuses';
+        for(const a of row.lots){
+            const matches=pending.filter(b=>a.lot===b.lot&&a.expiry===b.expiry&&Math.abs(a.qty-b.qty)<=EPSILON);
+            if(!matches.length||matches.some(b=>b.status!==matches[0].status))return 'Missing or ambiguous lot assignment for '+a.lot;
+            const match=matches[0];
+            if(!/^[1-9]\d*$/.test(match.status))return 'Missing inventory status for '+a.lot;
+            a.status=match.status;
+            pending.splice(pending.indexOf(match),1);
+        }
+        return '';
+    }
+
+    function applyReceiptStatuses(d,lots){
+        const sublistId='inventoryassignment';
+        lots.forEach((a,line)=>{
+            const current=()=>text(d.getSublistValue({sublistId,line,fieldId:'inventorystatus'}));
+            if(current()===a.status)return;
+            d.selectLine({sublistId,line});
+            d.setCurrentSublistValue({sublistId,fieldId:'inventorystatus',value:Number(a.status)});
+            d.commitLine({sublistId});
+            if(current()!==a.status)throw Error('Unable to apply the shipment status for '+a.lot);
+        });
+    }
+
     function prepareReceipt(id) {
+        const saved=savedReceiptLines(id);
         const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
         scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat([
             search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id}),
@@ -809,7 +859,10 @@ const identity = row => JSON.stringify([
                 if(yes(get('isnumbered'))&&row.lots.some(x=>!x.lot))row.problem='Missing lot or serial number';
             }else if(remaining>0 && required)row.problem='Missing inventory detail';
             if(remaining>0 && !row.location)row.problem='Missing receiving location';
-            if(remaining>0 && !row.problem)row.qty=remaining;
+            if(remaining>0 && !row.problem){
+                row.problem=alignReceiptLots(row,saved.get(key));
+                if(!row.problem)row.qty=remaining;
+            }
         }
         plan.ready=lines.some(x=>x.qty>0)&&!lines.some(x=>x.problem);
         if(!plan.ready)return {r,plan};
@@ -820,7 +873,8 @@ const identity = row => JSON.stringify([
                 r.setCurrentSublistValue({sublistId,fieldId:'receiveitem',value:row.qty>0});
                 if(row.qty){
                     r.setCurrentSublistValue({sublistId,fieldId:'quantitytobereceived',value:row.qty});
-                    if(row.lots.length && JSON.stringify(assignments())!==JSON.stringify(row.lots))
+                    applyReceiptStatuses(r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'}),row.lots);
+                    if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
                         throw Error('Inventory detail changed for '+row.item+'. Review before receiving.');
                 }
                 r.commitLine({sublistId});
@@ -832,7 +886,20 @@ const identity = row => JSON.stringify([
                 (row.qty && Number(get('quantitytobereceived'))!==row.qty))
                 throw Error('NetSuite could not validate the receipt for '+row.item);
         });
-        return {r,plan};
+        function verifyReceipt(){
+            lines.forEach((row,line)=>{
+                if(!row.qty)return;
+                const get=fieldId=>text(r.getSublistValue({sublistId,line,fieldId}));
+                if(get('id')!==row.key||get('receivinglocation')!==row.ids[2]||get('item')!==row.ids[0]||get('purchaseorder')!==row.ids[1])
+                    throw Error('Receiving location or line changed for '+row.item);
+                r.selectLine({sublistId,line});
+                if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
+                    throw Error('NetSuite changed the inventory assignments for '+row.item);
+                r.cancelLine({sublistId});
+            });
+        }
+        verifyReceipt();
+        return {r,plan,verifyReceipt};
     }
 
     function receiveShipment(action,p,session){
@@ -845,7 +912,7 @@ const identity = row => JSON.stringify([
         const store=cache.getCache({name:'mi_ibs_receiving_v1',scope:cache.Scope.PRIVATE});
         const key='preview_'+id+'_'+actor+'_'+(session.ts||'internal'), lock='posting_'+id;
         if(store.get({key:lock}))throw Error('Receiving was recently submitted. Check the shipment and related receipts before continuing.');
-        const {r,plan}=prepareReceipt(id);
+        const {r,plan,verifyReceipt}=prepareReceipt(id);
         const hash=crypto.createHash({algorithm:crypto.HashAlg.SHA256});
         hash.update({input:JSON.stringify(plan)});
         const digest=hash.digest({outputEncoding:encode.Encoding.HEX});
@@ -859,6 +926,13 @@ const identity = row => JSON.stringify([
             throw Error('Receipt preview changed or expired. Close and review again.');
         const before=receiptNumbers(id);
         if(store.get({key:lock})||store.get({key})!==p.token)throw Error('Check the shipment for an existing receipt.');
+        const fresh=savedReceiptLines(id);
+        for(const row of plan.lines.filter(x=>x.qty)){
+            const copy={...row,lots:row.lots.map(a=>({...a}))};
+            if(alignReceiptLots(copy,fresh.get(row.key))||JSON.stringify(copy.lots)!==JSON.stringify(row.lots))
+                throw Error('Shipment status or receiving location changed. Review again.');
+        }
+        verifyReceipt();
         store.put({key:lock,value:p.token,ttl:300});
         store.remove({key});
         if(store.get({key:lock})!==p.token)throw Error('Another receipt request is in progress.');
@@ -2115,7 +2189,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
                 dialog.innerHTML='<h2>Receive '+escape(plan.shipment)+'</h2><p>Container '+escape(plan.container||'—')+' &nbsp; · &nbsp; Receipt date '+escape(plan.date)+'</p>'+
                     '<div class="receive-table"><table><thead><tr><th>Item / PO</th><th>Location</th><th>Remaining</th><th>Inventory assignments</th><th>Check</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
                     (plan.ready?'<p>Confirming will receive all remaining quantities and update inventory immediately.</p>':
-                    '<p class="receive-alert">'+(plan.lines.some(x=>x.problem)?'Complete and submit all required inventory details and locations before receiving. Partial receipts are disabled.':'No quantity remains to receive.')+'</p>')+
+                    '<p class="receive-alert">'+(plan.lines.some(x=>x.problem)?'Review the flagged locations, assignments and inventory statuses before receiving. Partial receipts are disabled.':'No quantity remains to receive.')+'</p>')+
                     '<div class="receive-actions"><button type="button">Cancel</button><button type="button" class="receive-post" '+(plan.ready?'':'disabled')+'>Confirm Receive</button></div>';
                 const [cancel,confirmButton]=dialog.querySelectorAll('button');
                 cancel.onclick=()=>dialog.close();
