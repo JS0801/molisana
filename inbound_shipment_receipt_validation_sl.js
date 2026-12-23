@@ -933,7 +933,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
 #print-receipts .rc-sign{margin-top:26pt;display:grid;grid-template-columns:2fr 1fr 2fr;gap:18pt;break-inside:avoid}
 #print-receipts .rc-sign span{border-top:.75pt solid #617b8b;padding-top:4pt}
 }
-#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}#detailBody .inventory-wrap tr.controlled-row>td{background:var(--assignment-color)!important;color:#142d48}#detailBody .inventory-wrap tr.controlled-row>td:last-child{white-space:nowrap}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
     function client(endpoint, shipmentStatuses, dropdownOptions, itemMemoMaxLength, shipmentFields) {
@@ -1425,13 +1425,44 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (value && !list.some(v => v.id === value)) html += '<option selected value="' + escape(value) + '">Unavailable (' + escape(value) + ')</option>';
             return html + list.map(v => '<option value="' + escape(v.id) + '"' + (v.id === value ? ' selected' : '') + '>' + escape(v.name) + '</option>').join('');
         }
+        // Keep native inventory status IDs throughout editing, staging and POST.
+        const controlledStatuses = [
+            {id:'1', name:'Full Release', color:'#d4f2d9'},
+            {id:'5', name:'Pending Release', color:'#ffffff'},
+            {id:'6', name:'Deviation Hold', color:'#ffd6d6'},
+            {id:'3', name:'Label Hold', color:'#fff1a8'},
+            {id:'8', name:'Label Released', color:'#d5e9ff'}
+        ];
+        function controlledStatus(id) {
+            return controlledStatuses.find(s => s.id === String(id)) ||
+                active.statuses.find(s => String(s.id) === String(id)) ||
+                {name:id ? 'Status '+id : '—'};
+        }
+        function statusOptions(saved) {
+            const available = controlledStatuses.filter(s => active.statuses.some(n => String(n.id) === s.id));
+            const value = saved === undefined ? '5' : String(saved || '');
+            if (value && !available.some(s => s.id === value) && saved !== undefined) {
+                available.push({id:value, name:controlledStatus(value).name});
+            }
+            const empty = available.some(s => s.id === value) ? '' : '<option value="">Select status</option>';
+            return empty + available.map(s => '<option value="'+escape(s.id)+'"'+
+                (s.id === value ? ' selected' : '')+' style="background-color:'+(s.color || '#fff')+'">'+escape(s.name)+'</option>').join('');
+        }
+        function paintStatus() {
+            const field = $('inv-status');
+            if (field) field.style.backgroundColor = controlledStatus(field.value).color || '#fff';
+        }
+        function assignmentRow(row) {
+            const color = controlledStatus(row.status).color;
+            return color ? '<tr class="controlled-row" style="--assignment-color:'+color+'">' : '<tr>';
+        }
         function inventoryCell(column, row) {
             switch(column.name) {
                 case 'internalid': return escape(active.inventory.id);
                 case 'item': return escape(active.item);
                 case 'location': return escape(active.location);
                 case 'inventorynumber': return escape(row.number);
-                case 'status': return escape((active.statuses.find(v => v.id === row.status) || {}).name || row.status);
+                case 'status': return escape(controlledStatus(row.status).name);
                 case 'expirationdate': return escape(row.expiry);
                 case 'quantity': return escape(row.quantity);
                 default: return '—';
@@ -1442,20 +1473,29 @@ const required = [
     ['inventorynumber','Number'],
     ['expirationdate','Expiration Date'],
     ['quantity','Quantity'],
-    ['status','Status']
+    ['status','Inv Controlled Status']
 ];
-const columns = active.columns.filter(c => c.name !== 'binnumber');
+const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.name === 'status' ? {...c,label:'Inv Controlled Status'} : c);
             required.forEach(([name,label]) => { if (!columns.some(c => c.name === name)) columns.push({name,label}); });
             const label = (name,fallback) => escape((columns.find(c => c.name === name) || {}).label || fallback);
             const numberField = active.rules.lot || active.rules.serial ? '<label>' + label('inventorynumber','Serial/Lot Number') + '<input id="inv-number"></label>' : '';
             const expiryField = active.rules.lot ? '<label>' + label('expirationdate','Expiry Date') + '<input id="inv-expiry" type="date"></label>' : '';
             const binField = active.rules.bins ? '<label>' + label('binnumber','Bin') + '<select id="inv-bin">' + options(active.bins,'') + '</select></label>' : '';
-            const statusField = active.rules.statuses ? '<label>' + label('status','Status') + '<select id="inv-status">' + options(active.statuses,'') + '</select></label>' : '';
+            const statusField = active.rules.statuses && !active.readOnly ? '<label>' + label('status','Status') + '<select id="inv-status">' + statusOptions() + '</select></label>' : '';
             $('detailBody').innerHTML = '<div class="hint">' + (active.readOnly ? 'Shipment quantities use shipment units. Assignment quantities are shown as stored.' : 'Quantities in ' + escape(active.units.name || 'base units')) + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
                 '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
-                '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+                '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => assignmentRow(row) + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+            if (active.readOnly) {
+                $('detailBody').querySelector('.inv-entry').remove();
+                $('detailBody').querySelectorAll('.inventory-wrap tr').forEach(tr=>tr.lastElementChild.remove());
+                $('detailBody').querySelector('.inventory-wrap + .hint').textContent='Inventory assignments are read-only.';
+            }
             $('detailBody').querySelectorAll('button,input,select').forEach(control => control.disabled = active.readOnly);
             $('ok').disabled = active.readOnly;
+            if ($('inv-status')) {
+                $('inv-status').onchange = paintStatus;
+                paintStatus();
+            }
             active.editIndex = null;
             updateTotal();
         }
@@ -1502,7 +1542,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         function closeDetail() { $('modal').hidden = true; active = null; }
         function stageDetail() {
             if (active.editIndex !== null && !addInventoryRow()) return;
-            if (['inv-number','inv-expiry','inv-status','inv-qty'].some(id => $(id) && $(id).value)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
+            if (['inv-number','inv-expiry','inv-qty'].some(id => $(id) && $(id).value) || ($('inv-status') && $('inv-status').value && $('inv-status').value !== '5')) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
             let total = 0; const serials = new Set();
             for (const row of active.rows) {
                 const q = Number(row.quantity);
@@ -1913,6 +1953,10 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if (event.target.dataset.edit !== undefined) {
                 active.editIndex = Number(event.target.dataset.edit); const row = active.rows[active.editIndex];
                 [['inv-number','number'],['inv-expiry','expiry'],['inv-status','status'],['inv-qty','quantity']].forEach(([id,field]) => { if ($(id)) $(id).value = row[field]; });
+                if ($('inv-status')) {
+                    $('inv-status').innerHTML = statusOptions(row.status || '');
+                    paintStatus();
+                }
                 $('addRow').textContent = 'Update Row';
             }
         };
