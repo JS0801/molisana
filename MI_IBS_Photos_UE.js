@@ -9,7 +9,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
     function showLinePhotos(){
         const doc=window.parent.document;
         const host=window.frameElement.parentElement;
-        const templates=new Map(Array.from(host.querySelectorAll('template[data-line]'),t=>[t.dataset.line,t]));
+        const templates=new Map(Array.from(host.querySelectorAll('[popover][data-line]'),t=>[t.dataset.line,t]));
         const keyOf=cell=>cell.parentElement.querySelector('[data-automation-id="id"]')?.innerText.replace(/[^0-9]/g,'');
         let pending=false;
         function render(){
@@ -22,27 +22,13 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                 const button=doc.createElement('button');
                 button.type='button';button.className='mi-photo-open';button.dataset.line=key;
                 button.style.cssText='position:absolute;right:4px;top:3px;height:29px;padding:1px 5px;display:flex;align-items:center;gap:4px;border:1px solid #b4c8da;border-radius:5px;background:white;color:#124571;cursor:pointer;font:600 12px Arial';
-                const preview=template.content.querySelector('img')?.cloneNode(true);
+                const preview=template.querySelector('img')?.cloneNode(true);
                 if(preview){preview.style.cssText='width:26px;height:24px;object-fit:cover';preview.alt='';button.append(preview);}
-                const count=template.content.childElementCount;
+                const count=template.querySelectorAll('a').length;
                 button.append(String(count));
                 button.title='View '+count+' photos for line '+key;
                 button.setAttribute('aria-label',button.title);
-                button.addEventListener('click',event=>{
-                    try{
-                    event.stopPropagation();
-                    if(keyOf(cell)!==key){button.title='Line changed';return;}
-                    const dialog=doc.createElement('dialog');
-                    dialog.style.cssText='border:none;border-radius:12px;width:min(780px,85vw);max-height:78vh;padding:20px;color:#163451;font:14px Arial';
-                    const close=doc.createElement('button');close.type='button';close.textContent='Close';close.style.float='right';
-                    close.onclick=()=>dialog.close();dialog.onclose=()=>dialog.remove();
-                    const heading=doc.createElement('strong');heading.textContent=template.dataset.title;
-                    const grid=doc.createElement('div');
-                    grid.style.cssText='display:flex;gap:10px;flex-wrap:wrap;margin-top:20px';
-                    grid.append(template.content.cloneNode(true));dialog.append(close,heading,grid);
-                    doc.body.append(dialog);dialog.showModal();
-                    }catch(error){button.title=String(error.message).slice(0,100);}
-                },true);
+                button.setAttribute('popovertarget','mi-ibs-line-'+key);
                 if(window.parent.getComputedStyle(cell).position==='static')cell.style.position='relative';
                 cell.style.paddingRight='65px';cell.append(button);
             }
@@ -90,7 +76,9 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
             const containers=groups.get('container')||[];
             const thumbnails=containers.join('');
             const templates=[...groups].filter(([key])=>labels[key]).map(([key,images])=>
-                '<template data-line="'+key+'" data-title="'+esc(labels[key])+'">'+images.join('')+'</template>').join('');
+                '<div popover="auto" id="mi-ibs-line-'+key+'" data-line="'+key+'" style="position:fixed;inset:0;margin:auto;max-height:72vh;width:min(780px,85vw);height:fit-content;overflow:auto;background:white;box-shadow:0 10px 65px #0005;border:1px solid #adc4d9;border-radius:12px;padding:20px;color:#163451;font:14px Arial">'+
+                '<button type="button" style="float:right" popovertarget="mi-ibs-line-'+key+'" popovertargetaction="hide">Close</button><strong>'+esc(labels[key])+'</strong>'+
+                '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:20px">'+images.join('')+'</div></div>').join('');
             const main=ctx.form.addField({id:'custpage_mi_ibs_mainphotos',label:'Container photos',type:ui.FieldType.INLINEHTML});
             const init=templates?'<iframe title="Item photo controls" style="position:absolute;width:1px;height:1px;border:0" tabindex="-1" aria-hidden="true" srcdoc="'+esc('<script>('+showLinePhotos.toString()+')();</script>')+'"></iframe>':'';
             main.defaultValue='<div id="mi-ibs-gallery" style="font:13px Arial;color:#193451"><strong>Container photos ('+containers.length+')</strong>'+
