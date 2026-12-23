@@ -135,7 +135,8 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(!session.external && session.userId==='12138' && action==='inspectReceive'){const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3050,isDynamic:true});const sublistId='receiveitems';const p={sublistId,line:0};r.selectLine(p);const set=(fieldId,value)=>r.setCurrentSublistValue({sublistId,fieldId,value});set('receiveitem',true);set('quantitytobereceived',1);r.commitLine({sublistId});result=[0,1].map(line=>['id','receiveitem','quantitytobereceived','inventorydetailset'].map(fieldId=>r.getSublistValue({sublistId,line,fieldId})));}
+            if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
+                result=receiveShipment(action,JSON.parse(context.request.body||'{}'),session);
             else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
@@ -305,7 +306,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     }
                     const editable = shipmentStatus === 'inTransit' || (!shipmentStatus &&
                         [rawStatus, statusLabel].some(value => value.replace(/\s+/g, '').toLowerCase() === 'intransit'));
-                    groups.set(shipmentId, {id:shipmentId, editable, cells:{}, lines:new Map()});
+                    groups.set(shipmentId, {id:shipmentId, editable, canReceive:editable||shipmentStatus==='partiallyReceived'||(!shipmentStatus&&[rawStatus,statusLabel].some(x=>x.replace(/\s/g,'').toLowerCase()==='partiallyreceived')), cells:{}, lines:new Map()});
                 }
                 const shipment = groups.get(shipmentId);
                 if (!shipment.lines.has(lineId)) shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
@@ -743,6 +744,135 @@ const identity = row => JSON.stringify([
         });
     }
 
+    function receiptNumbers(id) {
+        const cols=['internalid','tranid'].map(name=>search.createColumn({name,join:'itemReceipt'}));
+        const numbers={};
+        search.create({type:'inboundshipment',filters:[['internalid','anyof',id]],columns:cols}).run().each(row=>{
+            const key=text(row.getValue(cols[0]));
+            if(key) numbers[key]=text(row.getValue(cols[1]))||('#'+key);
+            return true;
+        });
+        return numbers;
+    }
+
+    function prepareReceipt(id) {
+        const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
+        scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat([
+            search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id}),
+            search.createFilter({name:'status',operator:search.Operator.ANYOF,values:['inTransit','partiallyReceived']})
+        ]);
+        const cols=['inboundshipmentitemid','custrecord157'].map(name=>search.createColumn({name}));
+        scope.columns=cols;
+        const allowed=new Set();
+        let container='';
+        scope.run().each(row=>{
+            allowed.add(text(row.getValue(cols[0])));
+            container=text(row.getValue(cols[1]));
+            return true;
+        });
+        if(!allowed.size) throw Error('Shipment unavailable for receiving. Refresh the list.');
+        const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id,isDynamic:true});
+        const sublistId='receiveitems', lines=[];
+        const plan={id,container,shipment:text(r.getValue({fieldId:'inboundshipmentnumber'})),
+            date:format.format({value:r.getValue({fieldId:'trandate'}),type:format.Type.DATE}),lines};
+        const count=r.getLineCount({sublistId});
+        function assignments() {
+            const d=r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'});
+            const rows=[];
+            for(let j=0;j<d.getLineCount({sublistId:'inventoryassignment'});j++){
+                const get=fieldId=>d.getSublistValue({sublistId:'inventoryassignment',line:j,fieldId});
+                const qty=Number(get('quantity'));
+                if(!(qty>0 && Number.isFinite(qty)))throw Error('Check the saved inventory assignment quantities.');
+                rows.push({lot:text(get('receiptinventorynumber')),qty,status:text(get('inventorystatus')),
+                    bin:text(get('binnumber')),expiry:isoDate(get('expirationdate'))});
+            }
+            return rows;
+        }
+        for(let line=0;line<count;line++){
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            const label=fieldId=>text(r.getSublistText({sublistId,line,fieldId})||get(fieldId));
+            const key=text(get('id')), remaining=Number(get('quantityremaining')),rate=Number(get('unitrate'));
+            if(!allowed.has(key))throw Error('The receipt contains lines outside this view. Refresh the shipment.');
+            const row={key,item:label('item'),po:label('purchaseorder'),location:label('receivinglocation'),
+                unit:label('unit'),rate,remaining,received:Number(get('quantityreceived')),qty:0,lots:[],
+                ids:['item','purchaseorder','receivinglocation','unit'].map(k=>text(get(k)))};
+            lines.push(row);
+            if(!Number.isFinite(remaining)||remaining<0)throw Error('Check the remaining quantity for '+row.item);
+            const required=yes(get('inventorydetailreq'))||yes(get('isnumbered'));
+            if(remaining>0 && yes(get('inventorydetailset'))){
+                r.selectLine({sublistId,line});
+                row.lots=assignments();
+                if(!(rate>0))throw Error('Check the unit conversion for '+row.item);
+                const base=row.lots.reduce((n,a)=>n+a.qty,0);
+                row.assigned=base/rate;
+                if(Math.abs(remaining*rate-base)>EPSILON)row.problem='Assigned '+Number(row.assigned.toFixed(8))+' of '+remaining;
+                if(yes(get('isnumbered'))&&row.lots.some(x=>!x.lot))row.problem='Missing lot or serial number';
+            }else if(remaining>0 && required)row.problem='Missing inventory detail';
+            if(remaining>0 && !row.location)row.problem='Missing receiving location';
+            if(remaining>0 && !row.problem)row.qty=remaining;
+        }
+        plan.ready=lines.some(x=>x.qty>0)&&!lines.some(x=>x.problem);
+        if(!plan.ready)return {r,plan};
+        lines.forEach((row,line)=>{
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            if(row.qty || yes(get('receiveitem'))){
+                r.selectLine({sublistId,line});
+                r.setCurrentSublistValue({sublistId,fieldId:'receiveitem',value:row.qty>0});
+                if(row.qty){
+                    r.setCurrentSublistValue({sublistId,fieldId:'quantitytobereceived',value:row.qty});
+                    if(row.lots.length && JSON.stringify(assignments())!==JSON.stringify(row.lots))
+                        throw Error('Inventory detail changed for '+row.item+'. Review before receiving.');
+                }
+                r.commitLine({sublistId});
+            }
+        });
+        lines.forEach((row,line)=>{
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            if(text(get('id'))!==row.key || yes(get('receiveitem'))!==(row.qty>0) ||
+                (row.qty && Number(get('quantitytobereceived'))!==row.qty))
+                throw Error('NetSuite could not validate the receipt for '+row.item);
+        });
+        return {r,plan};
+    }
+
+    function receiveShipment(action,p,session){
+        const id=validId(p.shipmentId), actor=session.userId;
+        if(!session.external && String(runtime.getCurrentUser().role)!=='3'){
+            const employee=search.lookupFields({type:search.Type.EMPLOYEE,id:actor,columns:['isinactive','custentity_external_portal_access']});
+            if(yes(employee.isinactive)||!(employee.custentity_external_portal_access||[]).some(x=>String(x.value)==='9'))
+                throw Error('Admin access is required to receive shipments.');
+        }
+        const store=cache.getCache({name:'mi_ibs_receiving_v1',scope:cache.Scope.PRIVATE});
+        const key='preview_'+id+'_'+actor+'_'+(session.ts||'internal'), lock='posting_'+id;
+        if(store.get({key:lock}))throw Error('Receiving was recently submitted. Check the shipment and related receipts before continuing.');
+        const {r,plan}=prepareReceipt(id);
+        const hash=crypto.createHash({algorithm:crypto.HashAlg.SHA256});
+        hash.update({input:JSON.stringify(plan)});
+        const digest=hash.digest({outputEncoding:encode.Encoding.HEX});
+        if(action==='previewReceipt'){
+            const token=Date.now()+'_'+digest;
+            store.put({key,value:token,ttl:300});
+            return {plan,token};
+        }
+        if(action!=='confirmReceipt'||!plan.ready||!p.token||p.token!==store.get({key})||
+           p.token.split('_')[1]!==digest||Date.now()-Number(p.token.split('_')[0])>300000)
+            throw Error('Receipt preview changed or expired. Close and review again.');
+        const before=receiptNumbers(id);
+        if(store.get({key:lock})||store.get({key})!==p.token)throw Error('Check the shipment for an existing receipt.');
+        store.put({key:lock,value:p.token,ttl:300});
+        store.remove({key});
+        if(store.get({key:lock})!==p.token)throw Error('Another receipt request is in progress.');
+        log.audit({title:'IBS receive confirmed',details:{id,actor,lines:plan.lines.map(l=>[l.key,l.qty])}});
+        const reference=r.save();
+        log.audit({title:'IBS receive submitted',details:{id,actor,reference}});
+        let receipts=[];
+        try{
+            const after=receiptNumbers(id);
+            receipts=Object.keys(after).filter(k=>!before[k]).map(k=>after[k]);
+        }catch(e){log.error({title:'IBS receipt lookup',details:e});}
+        return {reference,receipts};
+    }
+
     function saveDetails(payload, actorId) {
         const shipmentId = validId(payload.shipmentId);
         if (!Array.isArray(payload.lines) || (!payload.lines.length && !HEADER_EDITS.some(config => payload[config.key] !== undefined))) throw Error('No changes to submit.');
@@ -934,7 +1064,19 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
 #print-receipts .rc-sign{margin-top:26pt;display:grid;grid-template-columns:2fr 1fr 2fr;gap:18pt;break-inside:avoid}
 #print-receipts .rc-sign span{border-top:.75pt solid #617b8b;padding-top:4pt}
 }
-#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}#detailBody .inventory-wrap tr.controlled-row>td{background:var(--assignment-color)!important;color:#142d48}#detailBody .inventory-wrap tr.controlled-row>td:last-child{white-space:nowrap}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}#shipments .receive-open,.receive-dialog .receive-post{background:#1764bb;color:white;border:1px solid #155ba8}
+#shipments .receive-open{display:block;font-size:11px;line-height:16px;padding:3px 7px;margin:5px auto 0}
+#shipments .line-tools{margin:auto}
+.receive-dialog{width:min(900px,92vw);max-height:88vh;border:0;border-radius:10px;padding:22px;color:#15304c;box-shadow:0 12px 44px #102a4630}
+.receive-dialog::backdrop{background:#102a4666}
+.receive-dialog h2{font-size:19px;margin:0 0 10px}
+.receive-table{overflow:auto;max-height:49vh}
+.receive-table table{width:100%}
+.receive-table td,.receive-table th{white-space:normal;padding:10px;text-align:left;min-width:90px}
+.receive-dialog .receive-alert{color:#981f17;background:#fff1ef;font-weight:600;padding:10px}
+.receive-actions{display:flex;justify-content:flex-end;gap:10px}
+.receive-dialog .receive-post:disabled{background:#ebeff5;color:#677689;border-color:#dae1eb}
+.inventory-wrap{overflow:auto}#detailBody .inventory-wrap tr.controlled-row>td{background:var(--assignment-color)!important;color:#142d48}#detailBody .inventory-wrap tr.controlled-row>td:last-child{white-space:nowrap}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
     function client(endpoint, shipmentStatuses, dropdownOptions, itemMemoMaxLength, shipmentFields) {
@@ -1298,7 +1440,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                 const stage = milestone(s,today);
                 const rowClasses = [stage.late ? 'milestone-late' : '', overdue ? 'eta-overdue' : '', markedShipments.has(s.id) ? 'manual-highlight' : ''].join(' ');
                 html += '<tr class="' + rowClasses + '" title="' + escape(stage.late) + '"><td><div class="line-tools"><input class="shipment-select" type="checkbox" aria-label="Select shipment" data-select-shipment="' + escape(s.id) + '"' +
-                    (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></div></td>' + headers.map(c => {
+                    (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></div>' + (s.canReceive ? '<button type="button" class="receive-open" data-receive="'+escape(s.id)+'">Receive</button>' : '') + '</td>' + headers.map(c => {
                     if (c.key === 'expectedEtaWeek') {
                         const weeks = [...new Set(etaWeeks.map(eta => eta.week))].join('<br>');
                         return '<td>' + weeks + (overdue ? '<span class="eta-overdue-label">Overdue</span>' : '') + '</td>';
@@ -1943,9 +2085,68 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
             }catch(e){notice.textContent=count+' saved. '+e.message;}
             finally{if(count)refreshPhotos(ctx);lock(false);}
         };
+        async function reviewReceipt(shipmentId) {
+            if(Object.values(edits).some(x=>String(x.shipmentId)===shipmentId)){
+                message('Submit pending changes for this shipment before receiving.',true);
+                return;
+            }
+            const dialog=document.createElement('dialog');
+            dialog.className='receive-dialog';
+            dialog.setAttribute('aria-label','Receive shipment');
+            document.body.appendChild(dialog);
+            let posting=false;
+            dialog.oncancel=e=>{if(posting)e.preventDefault();};
+            dialog.onclose=()=>dialog.remove();
+            dialog.innerHTML='<h2>Receive shipment</h2><p>Checking saved inventory details…</p>';
+            dialog.showModal();
+            setBusy(true);
+            try{
+                const {plan,token}=await request('previewReceipt',{}, {shipmentId});
+                if(!dialog.open)return;
+                const rows=plan.lines.map(row=>{
+                    const lots=row.lots.map(a=>{
+                        const status=controlledStatuses.find(x=>x.id===a.status);
+                        return escape([a.lot,a.qty+' base units',status?.name || (a.status?'Status '+a.status:''),a.expiry].filter(Boolean).join(' · '));
+                    }).join('<br>');
+                    return '<tr><td>'+escape(row.item)+'<br>'+escape(row.po)+'</td><td>'+escape(row.location)+
+                        '</td><td>'+escape(row.remaining+' '+row.unit)+'</td><td>'+(lots||'—')+'</td><td class="'+(row.problem?'receive-alert':'')+'">'+
+                        escape(row.problem||(row.remaining?'Ready':'Complete'))+'</td></tr>';
+                }).join('');
+                dialog.innerHTML='<h2>Receive '+escape(plan.shipment)+'</h2><p>Container '+escape(plan.container||'—')+' &nbsp; · &nbsp; Receipt date '+escape(plan.date)+'</p>'+
+                    '<div class="receive-table"><table><thead><tr><th>Item / PO</th><th>Location</th><th>Remaining</th><th>Inventory assignments</th><th>Check</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+                    (plan.ready?'<p>Confirming will receive all remaining quantities and update inventory immediately.</p>':
+                    '<p class="receive-alert">'+(plan.lines.some(x=>x.problem)?'Complete and submit all required inventory details and locations before receiving. Partial receipts are disabled.':'No quantity remains to receive.')+'</p>')+
+                    '<div class="receive-actions"><button type="button">Cancel</button><button type="button" class="receive-post" '+(plan.ready?'':'disabled')+'>Confirm Receive</button></div>';
+                const [cancel,confirmButton]=dialog.querySelectorAll('button');
+                cancel.onclick=()=>dialog.close();
+                confirmButton.onclick=async()=>{
+                    if(posting||!plan.ready)return;
+                    posting=true;
+                    cancel.disabled=confirmButton.disabled=true;
+                    confirmButton.textContent='Receiving…';
+                    setBusy(true);
+                    try{
+                        const result=await request('confirmReceipt',{}, {shipmentId,token});
+                        const note=plan.shipment+' · '+(result.receipts.length?'Item receipt '+result.receipts.join(', '):
+                            'Receiving submitted (reference '+result.reference+'). Check Related Transactions for the receipt before taking further action.');
+                        setBusy(false);
+                        await load(false);
+                        message(note+($('message').className==='error'?' Refresh failed. Reload the list.':''),false);
+                        dialog.close();
+                    }catch(e){
+                        dialog.innerHTML='<h2>Check receipt status</h2><p>'+escape(e.message)+'</p><p>Check Related Transactions before trying again.</p><button>Close</button>';
+                        dialog.querySelector('button').onclick=()=>dialog.close();
+                    }finally{posting=false;setBusy(false);}
+                };
+            }catch(e){
+                dialog.close();
+                message(e.message,true);
+            }finally{setBusy(false);}
+        }
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
             if (button && !busy) {
+                if(button.dataset.receive){reviewReceipt(button.dataset.receive);return;}
                 if (button.dataset.camera) openCamera(button.dataset.camera,button.dataset.canAdd==='1');
 
                 if (button.dataset.expand) { const id = button.dataset.expand; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
