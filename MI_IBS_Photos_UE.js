@@ -2,7 +2,7 @@
  * @NApiVersion 2.1
  * @NScriptType UserEventScript
  */
-define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime','N/record'],(search,file,ui,log,runtime,record)=>{
+define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,file,ui,log,runtime)=>{
     const folder = 506083;
     const esc = s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
     // Native Items rows are recycled when the user scrolls or sorts.
@@ -56,27 +56,6 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime','N/record'],
         const rec=ctx.newRecord, id=String(rec.id);
         if(!/^\d+$/.test(id))return;
         try {
-            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW&&String(runtime.getCurrentUser().id)==='12138'){
-                try{
-                    const loaded=record.load({type:'inboundshipment',id:3050,isDynamic:false});const line=loaded.findSublistLineWithValue({sublistId:'items',fieldId:'id',value:15585});
-                    const idx=line>=0?line:loaded.findSublistLineWithValue({sublistId:'items',fieldId:'id',value:'15585'});
-                    const inv=loaded.getSublistSubrecord({sublistId:'items',fieldId:'inventorydetail',line:idx});
-                    const result=[];
-                    const sublistId='inventoryassignment';
-                    for(let j=0;j<inv.getLineCount({sublistId});j++){
-                        const val=fieldId=>inv.getSublistValue({sublistId,fieldId,line:j});
-                        const txt=fieldId=>inv.getSublistText({sublistId,fieldId,line:j});
-                        result.push([txt('receiptinventorynumber'),val('quantity'),val('inventorystatus'),txt('inventorystatus'),val('toinventorystatus'),val('inventorystatus_display'),val('internalid')].join(' | '));
-                    }
-                    const statusCol=search.createColumn({name:'status',join:'inventoryDetail'});
-                    const itemCol=search.createColumn({name:'inboundshipmentitemid'});
-                    const invCol=search.createColumn({name:'internalid',join:'inventoryDetail'});
-                    const qtyCol=search.createColumn({name:'quantity',join:'inventoryDetail'});
-                    search.create({type:'inboundshipment',filters:[['internalid','anyof','3050']],columns:[itemCol,invCol,qtyCol,statusCol]}).run().each(r=>{
-                    if(String(r.getValue(itemCol))==='15585')result.push(['Native IBS',r.getValue(invCol),r.getValue(qtyCol),r.getValue(statusCol),r.getText(statusCol)].join(' | '));return true;});
-                    ctx.form.addField({id:'custpage_qa_assignment',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">SB1 QA 15585 | '+esc(result.join(' / '))+'</div>';
-                }catch(ex){ctx.form.addField({id:'custpage_qa_assignment_error',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">'+esc(ex.message)+'</div>';}
-            }
             const labels={},groups=new Map();
             for(let i=0;i<rec.getLineCount({sublistId:'items'});i++){
                 const fieldId='id',line=rec.getSublistValue({sublistId:'items',fieldId,line:i});
