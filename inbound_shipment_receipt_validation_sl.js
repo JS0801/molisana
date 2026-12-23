@@ -135,7 +135,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(!session.external && session.userId==='12138' && action==='inspectReceive'){const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3050,isDynamic:true});const sublistId='receiveitems';r.selectLine({sublistId,line:0});const p={sublistId,fieldId:'inventorydetail'};const d=r.getCurrentSublistSubrecord(p),a='inventoryassignment';result={fields:d.getSublistFields({sublistId:a}),rows:d.getLineCount({sublistId:a}),values:['quantity','receiptinventorynumber','inventorystatus','binnumber'].map(fieldId=>d.getSublistValue({sublistId:a,fieldId,line:0}))};}
+            if(!session.external && session.userId==='12138' && action==='inspectReceive'){const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3050,isDynamic:true});const sublistId='receiveitems';const p={sublistId,line:0};r.selectLine(p);const set=(fieldId,value)=>r.setCurrentSublistValue({sublistId,fieldId,value});set('receiveitem',true);set('quantitytobereceived',1);r.commitLine({sublistId});result=[0,1].map(line=>['id','receiveitem','quantitytobereceived','inventorydetailset'].map(fieldId=>r.getSublistValue({sublistId,line,fieldId})));}
             else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
