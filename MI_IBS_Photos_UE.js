@@ -33,11 +33,21 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                 cell.style.paddingRight='65px';cell.append(button);
             }
         }
+        function openPhotos(event){
+            const trigger=event.target.closest?.('.mi-photo-open');
+            if(!trigger)return;
+            const panel=templates.get(trigger.dataset.line);
+            if(!panel||keyOf(trigger.parentElement)!==trigger.dataset.line)return;
+            event.preventDefault();
+            event.stopPropagation();
+            panel.showPopover();
+        }
+        window.parent.addEventListener('click',openPhotos,true);
         const observer=new MutationObserver(()=>{
             if(!pending){pending=true;window.requestAnimationFrame(render);}
         });
         observer.observe(doc.body,{childList:true,subtree:true,characterData:true});
-        window.addEventListener('pagehide',()=>observer.disconnect(),{once:true});
+        window.addEventListener('pagehide',()=>{observer.disconnect();window.parent.removeEventListener('click',openPhotos,true);},{once:true});
         render();
     }
     function beforeLoad(ctx) {
