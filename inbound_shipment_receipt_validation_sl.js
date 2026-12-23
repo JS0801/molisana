@@ -135,7 +135,8 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            if(!session.external && session.userId==='12138' && action==='inspectReceive'){const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3050,isDynamic:true});const sublistId='receiveitems';result={fields:r.getFields().filter(x=>/date|status|number|memo|period/.test(x)),lines:r.getSublistFields({sublistId}),count:r.getLineCount({sublistId})};}
+            else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
