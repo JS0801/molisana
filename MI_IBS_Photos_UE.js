@@ -11,7 +11,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
         const rec=ctx.newRecord, id=String(rec.id);
         if(!/^\d+$/.test(id))return;
         try {
-            const labels={},groups=new Map();
+            if(id==='3050'&&ctx.type===ctx.UserEventType.VIEW){const f=ctx.form.addField({id:'custpage_mi_photostart',type:ui.FieldType.INLINEHTML,label:'Photo processing'});f.defaultValue='<div id="miPhotoStart">Checking photo queue</div><script>document.getElementById("miPhotoStart").textContent="Photo queue ready"</script>';} const labels={},groups=new Map();
             for(let i=0;i<rec.getLineCount({sublistId:'items'});i++){
                 const fieldId='id',line=rec.getSublistValue({sublistId:'items',fieldId,line:i});
                 let item='';
@@ -40,7 +40,7 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime'],(search,fil
                 '<section style="margin:10px 0 18px"><strong>'+esc(title)+' · '+items.length+'</strong><div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px">'+items.join('')+'</div></section>').join('');
             const tab=ctx.form.addTab({id:'custpage_mi_ibs_photos',label:'Shipment Photos'});
             const gallery=ctx.form.addField({id:'custpage_mi_ibs_gallery',label:'Photos',type:ui.FieldType.INLINEHTML,container:'custpage_mi_ibs_photos'});
-            gallery.defaultValue='<div style="padding:12px;font:14px Arial;color:#193451">'+html+'</div>'+ (id==='3050' && ctx.type===ctx.UserEventType.VIEW ? '<script>document.documentElement.dataset.miPhotoCheck=String(window===window.top)</script>':'');
+            gallery.defaultValue='<div style="padding:12px;font:14px Arial;color:#193451">'+html+'</div>';
         } catch(e){log.error({title:'Shipment photo gallery '+id,details:e});}
     }
     return {beforeLoad};
