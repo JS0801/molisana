@@ -145,9 +145,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if(!session.external && action==='pendingPhotos') result=pendingPhotos(context.request.parameters);
-            else if(!session.external && action==='linkedPhotos' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
-            else if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            if(action==='attachPhoto' && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
             else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
@@ -173,19 +171,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
 
     // Load the configured search; keep its existing filters and column labels.
     const PHOTO_FOLDER=506083;
-    const WAITING='[IBS pending] ';
-    function pendingPhotos(p){
-        if(runtime.accountId.toUpperCase()!=='4975346_SB1')throw Error('Wrong account');
-        const groups={};
-        const filters=[['folder','anyof',PHOTO_FOLDER],'AND',['description','startswith',WAITING.trim()]];
-        if(p.shipmentId)filters.push('AND',['name','startswith','IBS'+validId(p.shipmentId)+'_']);
-        search.create({type:'file',filters,
-            columns:['name',search.createColumn({name:'internalid',sort:search.Sort.ASC})]}).run().getRange({start:0,end:100}).forEach(r=>{
-            const match=/^IBS([1-9][0-9]*)_(container|line[0-9]+)_[0-9a-f]{32}[.]jpg$/.exec(r.getValue('name'));
-            if(match)(groups[match[1]]||(groups[match[1]]=[])).push(String(r.id));
-        });
-        return groups;
-    }
     function shipmentPhotos(action,p,actor) {
         if(runtime.accountId.toUpperCase()!=='4975346_SB1') throw Error('Check photo storage configuration.');
         const id=validId(p.shipmentId),line=p.lineId?validId(p.lineId):'';
@@ -201,27 +186,6 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         const target=line?'line'+line:'container';
         const prefix='IBS'+id+'_'+target+'_';
         const owned=photos.filter(x=>x.target===target);
-        if(action==='photoList'&&p.photoNames==='T'){
-            return photos.filter(x=>!p.pendingIds||p.pendingIds.split(',').includes(String(x.id))).map(x=>{
-                if(!/^(container|line[0-9]+)$/.test(x.target)||!/^[a-f0-9]{32}$/.test(x.token))throw Error('Invalid photo index.');
-                return 'IBS'+id+'_'+x.target+'_'+x.token+'.jpg';
-            });
-        }
-        if(action==='linkedPhotos'){
-            let count=0;
-            for(const x of photos){
-                if(!p.ids.includes(String(x.id)))continue;
-                const f=file.load({id:validId(x.id)});
-                if(Number(f.folder)!==PHOTO_FOLDER||f.name!=='IBS'+id+'_'+x.target+'_'+x.token+'.jpg'||!p.names.includes(f.name))continue;
-                if((f.description||'').startsWith(WAITING)){
-                    f.description=f.description.slice(WAITING.length);
-                    f.save();
-                }
-                count++;
-                if(count===15)break;
-            }
-            return count;
-        }
         if(action==='photoList')return owned.map(x=>String(x.id));
         if(action==='photoRead'){
             if(!owned.some(x=>String(x.id)===validId(p.fileId)))throw Error('Photo unavailable.');
@@ -234,10 +198,10 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if(!/^[a-f0-9]{32}$/.test(p.token))throw Error('Invalid photo identifier.');
         const name=prefix+p.token+'.jpg';
         const existing=owned.find(x=>x.token===p.token);
-        if(existing)return String(existing.id);
+        if(existing)return {fileId:String(existing.id),attached:null};
         if(photos.length>=800)throw Error('The shipment photo index is full.');
         const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
-            description:WAITING+'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
+            description:'Inbound shipment '+id+' · '+(line?'Item line '+line:'Container')+' · Employee '+actor});
         const fileId=f.save();
         try{
             photos.push({target,id:String(fileId),token:p.token});
@@ -247,8 +211,18 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
             try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
             throw e;
         }
+        // The gallery save is independent of the native Files attachment.
+        try{
+            record.attach({
+                record:{type:'file',id:fileId},
+                to:{type:'inboundshipment',id}
+            });
+        }catch(e){
+            log.error({title:'IBS record.attach failed',details:{id,line,fileId,actor,code:e.name,message:e.message}});
+            return {fileId:String(fileId),attached:false};
+        }
         log.audit({title:'IBS photo attached',details:{id,line,fileId,actor}});
-        return String(fileId);
+        return {fileId:String(fileId),attached:true};
     }
 
     function readSearch(filters = {}) {
@@ -1651,7 +1625,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         }
         function stopCamera(){ if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=true;take.textContent='Start camera'; }
         function lock(v){
-            working=retryFiles.disabled=v;
+            working=v;
             take.disabled=choose.disabled=done.disabled=camera.querySelector('button').disabled=v;
             grid.querySelectorAll('button').forEach(b=>b.disabled=v);
             attach.disabled=v||!ctx.pending.length;
@@ -1685,11 +1659,11 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             try{
                 const ids=await request('photoList',session.params);
                 if(ctx!==session)return;
-                notice.textContent=ids.length?ids.length+' attached':'No photos attached yet.';
+                notice.textContent=ids.length?ids.length+' in gallery':'No photos saved yet.';
                 for(const fileId of ids){
                     if(ctx!==session)return;
                     const jpeg=await request('photoRead',{...session.params,fileId});
-                    if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Attached');
+                    if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Saved');
                 }
             }catch(e){if(ctx===session)notice.textContent='Could not load photos. '+e.message;}
         }
@@ -1726,128 +1700,26 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if(failed)notice.textContent=failed+' image(s) could not be read. Try a JPEG or PNG.';
             lock(false);
         };
-                const internalFiles=location.hostname==='4975346-sb1.app.netsuite.com';
-        const retryFiles=document.createElement('button');
-        retryFiles.type='button';retryFiles.textContent='Sync to Files';retryFiles.hidden=!internalFiles;
-        done.before(retryFiles);
-        async function syncFiles(){
-            if(!internalFiles){notice.textContent='Photos saved. Files link automatically while the shipment is open in NetSuite or an internal validation view is open.';return;}
-            await withFileLock(()=>linkPhotos(ctx.params.shipmentId,notice));
-        }
-        const withFileLock=fn=>navigator.locks?navigator.locks.request('mi-ibs-files',fn):fn();
-        async function linkPhotos(id,notice,ids){
-            const frame=document.createElement('iframe');
-            frame.style.cssText='position:fixed;left:-10000px;top:0;width:1450px;height:860px';
-            const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-            async function waitFor(test,stage){
-                const until=Date.now()+18000;
-                do{const result=await test();if(result)return result;await pause(250);}while(Date.now()<until);
-                throw Error(stage);
-            }
-            const url='/app/accounting/transactions/shipping/inboundshipment/inboundshipment.nl?id='+encodeURIComponent(id)+'&compid=4975346_SB1';
-            async function openFiles(){
-                const previous=frame.contentDocument;
-                frame.src=url;
-                if(!frame.isConnected)document.body.append(frame);
-                const doc=await waitFor(()=>frame.contentDocument!==previous&&frame.contentDocument?.URL.includes('inboundshipment.nl?')&&frame.contentDocument,'shipment');
-                const tab=name=>Array.from(doc.querySelectorAll('[role=tab]')).find(el=>el.innerText.trim()===name);
-                (await waitFor(()=>tab('Communication'),'Communication')).click();
-                const panel=()=>doc.querySelector('[data-automation-id="mediaitem"]');
-                await waitFor(()=>panel()||tab('Files'),'Files');
-                if(!panel())tab('Files').click();
-                await waitFor(()=>panel()?.querySelector('input')&&panel().querySelector('button[data-automation-id="NLMediaItemListMachine.addmediaitem"]'),'file picker');
-                await pause(1400);
-                return panel;
-            }
-            // NetSuite virtualizes the Files grid. Check each viewport before adding or verifying.
-            async function filenames(panel){
-                const names=new Set();
-                const root=panel(),win=root.ownerDocument.defaultView;
-                const grid=Array.from(root.querySelectorAll('div')).find(el=>el.clientHeight>40&&el.scrollHeight>el.clientHeight&&/auto|scroll/.test(win.getComputedStyle(el).overflowY));
-                const collect=()=>root.querySelectorAll('button[aria-label]').forEach(b=>names.add(b.getAttribute('aria-label')));
-                if(!grid){collect();return names;}
-                try{
-                    for(let pos=0;;pos+=Math.max(1,Math.floor(grid.clientHeight*0.8))){
-                        if(!grid.isConnected||!grid.clientHeight||pos>100000)throw Error('Incomplete Files list');
-                        grid.scrollTop=pos;
-                        await pause(300);
-                        collect();
-                        if(grid.scrollTop+grid.clientHeight>=grid.scrollHeight-1)break;
-                        if(pos>0&&grid.scrollTop<pos-1)throw Error('Files list unavailable');
-                    }
-                }finally{grid.scrollTop=0;}
-                return names;
-            }
-            try{
-                notice.textContent='Checking Communication → Files…';
-                const names=await request('photoList',{shipmentId:id,photoNames:'T',pendingIds:ids?ids.join(','):''});
-                if(!names.length){notice.textContent='No shipment photos to sync.';return;}
-                let panel=await openFiles(),added=0;
-                for(const name of names){
-                    if((await filenames(panel)).has(name))continue;
-                    notice.textContent='Linking '+name.slice(-10)+' to Files…';
-                    const input=panel().querySelector('input'),win=input.ownerDocument.defaultView;
-                    const button=panel().querySelector('button[data-automation-id="NLMediaItemListMachine.addmediaitem"]');
-                    input.focus();
-                    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype,'value').set.call(input,name);
-                    input.dispatchEvent(new win.InputEvent('input',{bubbles:true,data:name,inputType:'insertText'}));
-                    await pause(1500);
-                    const option=Array.from(input.ownerDocument.querySelectorAll('[role=option]')).find(el=>el.innerText.trim()===name);
-                    if(option)option.click();
-                    button.focus();input.blur();
-                    await pause(1800);
-                    if(input.value!==name||button.disabled)throw Error('file selection');
-                    button.click();
-                    await waitFor(async()=>(await filenames(panel)).has(name),'attachment');
-                    added++;
-                }
-                if(added){notice.textContent='Verifying Files…';panel=await openFiles();}
-                const linked=await filenames(panel);
-                const verified=names.filter(name=>linked.has(name)).length;
-                if(verified!==names.length)throw Error('verification '+verified+'/'+names.length);
-                const fileIds=ids||(await request('pendingPhotos',{}))[id]||[];
-                if(fileIds.length)await request('linkedPhotos',{}, {shipmentId:id,ids:fileIds,names});
-                notice.textContent=verified+' shipment photos verified in Communication → Files. '+added+' added.';
-            }catch(e){notice.textContent='Gallery saved. Files sync incomplete ('+e.message+'). Retry Sync to Files.';}
-            finally{frame.remove();}
-        }
-        retryFiles.onclick=async()=>{lock(true);try{await syncFiles();}finally{lock(false);}};
-
-        if(internalFiles){
-            const progress=document.createElement('div');
-            progress.setAttribute('role','status');
-            progress.style.cssText='font:13px Arial;padding:6px 14px;background:#e4f1ff;color:#143554';
-            progress.hidden=true;
-            $('message').before(progress);
-            async function drainPhotos(){
-                try{
-                    if(!working&&!busy)await withFileLock(async()=>{
-                        const queue=await request('pendingPhotos',{});
-                        progress.hidden=true;
-                        for(const [id,ids] of Object.entries(queue)){
-                            if(working||busy)break;
-                            progress.hidden=false;
-                            await linkPhotos(id,progress,ids.slice(0,15));
-                        }
-                    });
-                }catch(e){progress.hidden=false;progress.textContent='Automatic photo linking will retry. '+e.message;}
-                finally{setTimeout(drainPhotos,60000);}
-            }
-            setTimeout(drainPhotos,6000);
-        }
-
         attach.onclick=async()=>{
-            stopCamera();lock(true);let count=0;const total=ctx.pending.length;
+            stopCamera();lock(true);let count=0,linked=0,failed=0;const total=ctx.pending.length;
             try{
                 while(ctx.pending.length){
                     const entry=ctx.pending[0];notice.textContent='Attaching '+(count+1)+' of '+total+'…';
-                    await request('attachPhoto',{}, {...ctx.params,token:entry.token,jpeg:entry.jpeg});
+                    const result=await request('attachPhoto',{}, {...ctx.params,token:entry.token,jpeg:entry.jpeg});
                     ctx.pending.shift();count++;
-                    entry.tile.querySelector('span').textContent='Attached';entry.tile.querySelector('button').remove();
+                    if(result.attached===true)linked++;
+                    if(result.attached===false)failed++;
+                    entry.tile.querySelector('span').textContent=result.attached===true?'Attached':result.attached===false?'Saved in gallery only':'Previously saved';
+                    entry.tile.querySelector('button').remove();
                 }
-                await syncFiles();
-            }catch(e){notice.textContent=count+' saved. Retry remaining photos. '+e.message;}
-            finally{lock(false);}
+            }catch(e){notice.textContent='Retry remaining photos. '+e.message;}
+            finally{
+                const summary=count+' saved in gallery. '+linked+' attached to Communication → Files.'+
+                    (failed?' '+failed+' failed to attach.':'')+
+                    (count>linked+failed?' '+(count-linked-failed)+' previously saved, attachment unverified.':'');
+                notice.textContent=summary+(ctx.pending.length?' '+notice.textContent:'');
+                lock(false);
+            }
         };
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
