@@ -135,7 +135,13 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 return;
             }
             let result;
-            if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
+            if(!session.external && session.userId==='12138' && action==='inspectReceive'){
+const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id:3191,isDynamic:true});
+const ir=record.load({type:'itemreceipt',id:3073392});
+const s=search.create({type:'inboundshipment',filters:[['status','anyof','inTransit']],columns:[search.createColumn({name:'shipmentnumber'}),search.createColumn({name:'status',join:'inventoryDetail'}),search.createColumn({name:'quantity',join:'inventoryDetail'})]});
+const groups={};s.run().each(x=>{let n=x.getValue(s.columns[0]);(groups[n]||(groups[n]=[])).push(x.getValue(s.columns[1])||'-');return true});
+result={bulk:r.getFields().filter(f=>!f.startsWith('cust')),lines:r.getSublistFields({sublistId:'receiveitems'}),ir:ir.getSublistFields({sublistId:'item'}).filter(f=>/ship|order|location|line|item/.test(f)),candidates:Object.entries(groups).filter(([k,v])=>v.some(x=>!['1','-'].includes(String(x)))).map(([k,v])=>[k,[...new Set(v)]])};
+}else if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
                 result=receiveShipment(action,JSON.parse(context.request.body||'{}'),session);
             else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
             else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
