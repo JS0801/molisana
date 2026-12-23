@@ -66,8 +66,14 @@ define(['N/search','N/file','N/ui/serverWidget','N/log','N/runtime','N/record'],
                     for(let j=0;j<inv.getLineCount({sublistId});j++){
                         const val=fieldId=>inv.getSublistValue({sublistId,fieldId,line:j});
                         const txt=fieldId=>inv.getSublistText({sublistId,fieldId,line:j});
-                        result.push([txt('receiptinventorynumber'),val('quantity'),val('inventorystatus'),txt('inventorystatus'),inv.getSublistFields({sublistId}).join(',')].join(' | '));
+                        result.push([txt('receiptinventorynumber'),val('quantity'),val('inventorystatus'),txt('inventorystatus'),val('toinventorystatus'),val('inventorystatus_display'),val('internalid')].join(' | '));
                     }
+                    const statusCol=search.createColumn({name:'status',join:'inventoryDetail'});
+                    const itemCol=search.createColumn({name:'inboundshipmentitemid'});
+                    const invCol=search.createColumn({name:'internalid',join:'inventoryDetail'});
+                    const qtyCol=search.createColumn({name:'quantity',join:'inventoryDetail'});
+                    search.create({type:'inboundshipment',filters:[['internalid','anyof','3050']],columns:[itemCol,invCol,qtyCol,statusCol]}).run().each(r=>{
+                    if(String(r.getValue(itemCol))==='15585')result.push(['Native IBS',r.getValue(invCol),r.getValue(qtyCol),r.getValue(statusCol),r.getText(statusCol)].join(' | '));return true;});
                     ctx.form.addField({id:'custpage_qa_assignment',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">SB1 QA 15585 | '+esc(result.join(' / '))+'</div>';
                 }catch(ex){ctx.form.addField({id:'custpage_qa_assignment_error',type:ui.FieldType.INLINEHTML,label:'QA assignment'}).defaultValue='<div id="qa-status-15585">'+esc(ex.message)+'</div>';}
             }
