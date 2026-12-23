@@ -902,7 +902,7 @@ const identity = row => JSON.stringify([
     }
 
     function styles() {
-        return `#cameraDialog{width:min(540px,88vw);max-height:85vh;overflow:auto;padding:18px;color:#142d48}#cameraDialog video[hidden],#cameraDialog button[hidden]{display:none!important}#cameraDialog video{max-height:32vh!important;width:100%}.pic-head,.pic-tools{display:flex;align-items:center;gap:10px;margin:10px 0}.pic-head{justify-content:space-between;font-size:16px}.pic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px;max-height:40vh;overflow:auto}.pic-grid>div{background:#f2f6fb;padding:7px;border-radius:8px}.pic-grid img{width:100%;height:108px;object-fit:contain;cursor:zoom-in;display:block}.pic-grid>div:has(.zoom){grid-column:1/-1}.pic-grid img.zoom{height:auto;cursor:zoom-out}.pic-grid button{font-size:11px;padding:3px;margin-left:6px}.pic-grid span{color:#295977;font-size:12px}#attachPhotos{background:#185fba;color:white}#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
+        return `.mi-uploaded{display:flex;gap:4px;max-width:150px;overflow-x:auto;scrollbar-width:thin;margin:3px auto;min-width:1px;min-height:1px}.mi-uploaded:empty{margin:0}.mi-uploaded button{display:block;flex:0 0 46px;width:46px;height:46px;padding:0;overflow:hidden;border:1px solid #ccd8e6;border-radius:6px;background:#f5f8fc;cursor:zoom-in}.mi-uploaded button img{width:100%;height:100%;object-fit:contain;pointer-events:none}.mi-photo-cell .photo-controls{margin:4px auto 0}.mi-photo-cell .photo-controls button:has(.mi-photo-count){display:flex;gap:4px;padding:0 6px;width:auto;color:#164c87}.mi-photo-count{font:600 12px Arial;pointer-events:none}#cameraDialog{width:min(540px,88vw);max-height:85vh;overflow:auto;padding:18px;color:#142d48}#cameraDialog video[hidden],#cameraDialog button[hidden]{display:none!important}#cameraDialog video{max-height:32vh!important;width:100%}.pic-head,.pic-tools{display:flex;align-items:center;gap:10px;margin:10px 0}.pic-head{justify-content:space-between;font-size:16px}.pic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px;max-height:40vh;overflow:auto}.pic-grid>div{background:#f2f6fb;padding:7px;border-radius:8px}.pic-grid img{width:100%;height:108px;object-fit:contain;cursor:zoom-in;display:block}.pic-grid>div:has(.zoom){grid-column:1/-1}.pic-grid img.zoom{height:auto;cursor:zoom-out}.pic-grid button{font-size:11px;padding:3px;margin-left:6px}.pic-grid span{color:#295977;font-size:12px}#attachPhotos{background:#185fba;color:white}#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
 @page{size:letter portrait;margin:12mm 11mm}
 body:has(#print-receipts:not(:empty)){background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}
@@ -1343,7 +1343,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                             return cell([value]) + (label ? '<br><span class="eta-weeks">' + escape(label) + '</span>' : '');
                         }).join('<br>') + '</td>';
                     }
-                    if(c.name==='custrecord_conatiner_images')return '<td>'+cell(s.cells[c.key])+photoButton(key(s.id,'container'),s.editable)+'</td>';
+                    if(c.name==='custrecord_conatiner_images')return photoCell(s.cells[c.key],key(s.id,'container'),s.editable);
                     return '<td>' + cell(s.cells[c.key]) + '</td>';
                 }).join('') + '</tr>';
                 if (expanded.has(s.id)) {
@@ -1352,7 +1352,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
                             if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346_SB1&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346-sb1.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346_SB1&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
-                            if(c.name==='custitem_atlas_item_image')return '<td>'+cell(l.cells[c.key])+photoButton(key(s.id,l.id),s.editable)+'</td>';
+                            if(c.name==='custitem_atlas_item_image')return photoCell(l.cells[c.key],key(s.id,l.id),s.editable);
                             if (c.name === 'custrecord_mi_label_instructions') {
                                 const original = ((l.cells[c.key] || [])[0] || {}).value || '';
                                 const dirty = draft && draft.labelInstructions !== undefined;
@@ -1391,7 +1391,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (!shown.length) html += '<tbody><tr><td class="empty" colspan="' + (headers.length+1) + '">No matching shipments.</td></tr></tbody>';
             const visibleTotal = palletTotal(shown, shipment => shipment.cells.totalPallets);
             html += palletFooter(headers, headers.find(c => c.key === 'totalPallets'), visibleTotal, true);
-            $('shipments').innerHTML = html;
+            $('shipments').innerHTML = html; observePhotos();
             $('shipCount').textContent = shown.length;
             $('lineCount').textContent = shown.reduce((sum,s) => sum+s.lines.length,0);
             $('editCount').textContent = Object.keys(edits).length;
@@ -1412,7 +1412,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (discard) edits = {};
             setBusy(true); message('Loading shipments…');
             try {
-                data = await loadShipments();
+                data = await loadShipments(); photoLists.clear();
                 defaultQcDrafts(); message(''); render();
             } catch(error) {
                 if (statusBeforeChange !== undefined) $('filter-shipment-status').value = statusBeforeChange;
@@ -1544,7 +1544,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
                     saved++;
                 }
-                data = await loadShipments();
+                data = await loadShipments(); photoLists.clear();
                 defaultQcDrafts();
                 message('Changes saved for ' + saved + ' shipment(s).');
             } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
@@ -1675,6 +1675,89 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         const picker=camera.querySelector('input'), video=camera.querySelector('video'), notice=camera.querySelector('[role=status]'),grid=camera.querySelector('.pic-grid');
         const take=$('takePhoto'),choose=$('pickPhoto'),attach=$('attachPhotos'),done=$('donePhotos');
         let ctx=null,working=false;
+        // Fetch only visible image cells, using the same scoped reads as the gallery.
+        const photoLists=new Map(),photoSources=new Map(),photoQueue=[];
+        let activePhotos=0;
+        function schedulePhoto(job){
+            return new Promise((resolve,reject)=>{
+                photoQueue.push(()=>{activePhotos++;Promise.resolve().then(job).then(resolve,reject).finally(()=>{
+                    activePhotos--;if(photoQueue.length)photoQueue.shift()();
+                });});
+                if(activePhotos<4)photoQueue.shift()();
+            });
+        }
+        function storedPhoto(params,fileId){
+            const cacheKey=params.shipmentId+':'+params.lineId+':'+fileId;
+            if(!photoSources.has(cacheKey)){
+                const src=request('photoRead',{...params,fileId}).then(jpeg=>'data:image/jpeg;base64,'+jpeg)
+                    .catch(e=>{photoSources.delete(cacheKey);throw e;});
+                photoSources.set(cacheKey,src);
+                if(photoSources.size>60)photoSources.delete(photoSources.keys().next().value);
+            }
+            return photoSources.get(cacheKey);
+        }
+        function photoCell(values,k,editable){
+            return '<td class="mi-photo-cell">'+cell(values)+'<div class="mi-uploaded" data-saved-key="'+escape(k)+'"></div>'+photoButton(k,editable)+'</td>';
+        }
+        const previewObserver=new IntersectionObserver(entries=>{
+            for(const {target, isIntersecting} of entries){
+                if(!isIntersecting)continue;
+                previewObserver.unobserve(target);
+                if(target.dataset.savedKey)paintPhotos(target);
+                else schedulePhoto(async()=>{
+                    if(!target.isConnected)return;
+                    const [shipmentId,line]=target.dataset.photoKey.split(':');
+                    const src=await storedPhoto({shipmentId,lineId:line==='container'?'':line},target.dataset.fileId);
+                    if(!target.isConnected)return;
+                    const img=new Image();img.alt=target.title;img.src=src;
+                    target.replaceChildren(img);
+                    target.onclick=()=>{
+                        $('largeImage').src=src;$('imageModal').hidden=false;$('closeImage').focus();
+                    };
+                }).catch(()=>{target.textContent='—';target.title='Photo unavailable';});
+            }
+        },{rootMargin:'150px 300px'});
+        async function paintPhotos(slot){
+            const k=slot.dataset.savedKey,[shipmentId,line]=k.split(':');
+            const params={shipmentId,lineId:line==='container'?'':line};
+            const version=slot.version=(slot.version||0)+1;
+            try{
+                if(!photoLists.has(k)){
+                    const query=schedulePhoto(()=>slot.isConnected?request('photoList',params):null);
+                    photoLists.set(k,query);
+                    query.then(ids=>{if(!ids&&photoLists.get(k)===query)photoLists.delete(k);},()=>photoLists.delete(k));
+                }
+                const ids=await photoLists.get(k);
+                if(!slot.isConnected||slot.version!==version)return;
+                if(!ids){previewObserver.observe(slot);return;}
+                slot.replaceChildren();
+                slot.parentElement.querySelectorAll('.hint').forEach(h=>h.hidden=ids.length>0);
+                const cameraBtn=slot.parentElement.querySelector('[data-camera]');
+                cameraBtn.querySelector('.mi-photo-count')?.remove();
+                if(!ids.length)return;
+                const count=document.createElement('span');
+                count.className='mi-photo-count';count.textContent=String(ids.length);
+                cameraBtn.append(count);cameraBtn.title='Open gallery ('+ids.length+')';
+                for(const fileId of ids.slice().reverse()){
+                    const b=document.createElement('button');
+                    b.type='button';b.dataset.fileId=fileId;b.dataset.photoKey=k;
+                    b.title=(line==='container'?'Container':'Item')+' photo '+fileId;
+                    b.setAttribute('aria-label',b.title);b.textContent='…';
+                    slot.append(b);previewObserver.observe(b);
+                }
+            }catch(e){if(slot.isConnected&&slot.version===version)slot.textContent='Photos unavailable';}
+        }
+        function observePhotos(){
+            previewObserver.disconnect();
+            $('shipments').querySelectorAll('[data-saved-key]').forEach(e=>previewObserver.observe(e));
+        }
+        function refreshPhotos(session,ids){
+            const k=key(session.params.shipmentId,session.params.lineId||'container');
+            if(ids)photoLists.set(k,Promise.resolve(ids));else photoLists.delete(k);
+            for(const slot of $('shipments').querySelectorAll('[data-saved-key]')){
+                if(slot.dataset.savedKey===k)paintPhotos(slot);
+            }
+        }
         function photoButton(k,editable) {
             return '<div class="photo-controls"><button type="button" data-camera="'+escape(k)+'" title="Photos" aria-label="'+(k.endsWith(':container')?'Container':'Item')+' photos" data-can-add="'+(editable?'1':'0')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h5l2-3h4l2 3h5v15H3z"/><circle cx="12" cy="13" r="4"/></svg></button></div>';
         }
@@ -1696,7 +1779,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 lock(true);
                 try{
                     await request('removePhoto',{}, {...ctx.params,fileId});
-                    tile.remove();notice.textContent='Photo removed from this shipment.';
+                    refreshPhotos(ctx);tile.remove();notice.textContent='Photo removed from this shipment.';
                 }catch(e){notice.textContent=e.message;}
                 finally{lock(false);}
             };
@@ -1747,12 +1830,13 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             try{
                 const ids=await request('photoList',session.params);
                 if(ctx!==session)return;
+                refreshPhotos(session,ids);
                 notice.textContent=ids.length?ids.length+' in gallery':'No photos saved yet.';
                 for(const fileId of ids){
                     if(ctx!==session)return;
                     try{
-                        const jpeg=await request('photoRead',{...session.params,fileId});
-                        if(ctx===session)card('data:image/jpeg;base64,'+jpeg,'Saved',null,fileId);
+                        const src=await storedPhoto(session.params,fileId);
+                        if(ctx===session)card(src,'Saved',null,fileId);
                     }catch(e){
                         if(ctx===session){
                             const tile=document.createElement('div');tile.textContent='Photo unavailable';
@@ -1802,6 +1886,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 while(ctx.pending.length){
                     const entry=ctx.pending[0];notice.textContent='Saving '+(count+1)+' of '+total+'…';
                     const result=await request('attachPhoto',{}, {...ctx.params,replaceId:entry.old?.fileId,token:entry.token,jpeg:entry.jpeg});
+                    photoSources.set(ctx.params.shipmentId+':'+ctx.params.lineId+':'+result.fileId,Promise.resolve(entry.tile.querySelector('img').src));
                     ctx.pending.shift();count++;
                     if(entry.old)entry.old.tile.remove();
                     entry.tile.querySelector('span').textContent='Saved';
@@ -1810,7 +1895,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                 }
                 notice.textContent=count+' saved in the shipment gallery.';
             }catch(e){notice.textContent=count+' saved. '+e.message;}
-            finally{lock(false);}
+            finally{if(count)refreshPhotos(ctx);lock(false);}
         };
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
