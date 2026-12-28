@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode'],
-(search, record, runtime, url, file, log, format, crypto, encode) => {
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode','N/render'],
+(search, record, runtime, url, file, log, format, crypto, encode, pdfRender) => {
     const TITLE = 'Inbound Shipment Receipt Validation (Admin)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
@@ -139,6 +139,10 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 context.response.write(buildPage(sessionEndpoint(session)));
                 return;
             }
+            if(action==='containerPacket' && context.request.method==='POST'){
+                const data=containerPacket(JSON.parse(context.request.body||'{}').ids,runtime.getCurrentScript().getParameter({name:PARAM}));
+                writeJson(context,{ok:true,data});return;
+            }
             let result;
             if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
@@ -161,6 +165,48 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     }
 
     // Load the configured search; keep its existing filters and column labels.
+    // Render the saved-search template once per shipment. Never mix headers across containers.
+    function containerPacket(raw, scopeId) {
+        if (!Array.isArray(raw) || !raw.length) throw Error('Select a shipment to print.');
+        const ids = Array.from(new Set(raw.map(x=>validId(x))));
+        const sheet = "<pbr/><table style=\"width:100%;font-family:Helvetica;font-size:10pt\"><tr><td style=\"width:4%;height:1pt;padding:0;font-size:1pt\">&#160;</td><td style=\"width:96%;height:1pt;padding:0;font-size:1pt\">&#160;</td></tr><tr><td colspan=\"2\" align=\"center\" style=\"font-size:17pt;padding:4pt 0 8pt 0\"><b>CONTAINER CONDITION CHECKLIST</b></td></tr><tr><td colspan=\"2\" style=\"border-top:0.7pt solid #666666;font-size:12pt;font-weight:bold;padding:7pt 0 4pt 0\"><b>1. SEAL</b></td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">Container seal is intact on arrival (or exception documented)</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">Physical seal number matches the seal number we have on record</td></tr><tr><td colspan=\"2\" style=\"padding:4pt 0 7pt 0;font-weight:bold\"><b>FAIL = NOTIFY OFFICE AND HOLD</b></td></tr><tr><td colspan=\"2\" style=\"border-top:0.7pt solid #666666;font-size:12pt;font-weight:bold;padding:7pt 0 4pt 0\"><b>2. CONTAINER CONDITION AFTER OPEN</b></td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No evidence of water ingress or holes in the container</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No odor</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No pest activity</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">Transport conditions verified (Ambient / Temp-Control / REEFER)</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">If Temp-Control or REEFER: temperature taken upon open is within range</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">If Temp-Control or REEFER: Temp Tale device given to Chris / Rebecca for review</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No freeze or heat excursion outside product tolerance</td></tr><tr><td colspan=\"2\" style=\"padding:4pt 0 7pt 0;font-weight:bold\"><b>FAIL = NOTIFY OFFICE AND HOLD</b></td></tr><tr><td colspan=\"2\" style=\"border-top:0.7pt solid #666666;font-size:12pt;font-weight:bold;padding:7pt 0 4pt 0\"><b>3. PRODUCT ASSESSMENT</b></td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No broken glass</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No product spill / leakage</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No broken cases</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">No swelling or popping lids</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">Product on the container matches the product expected</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">Counts match expected quantities</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">All product flagged for labelling has been marked and set aside</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">All product flagged QC pic / check has been photographed and sent for review</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">All product flagged as damaged have been photographed with sufficient images posted to the INBOOUND teams channel</td></tr><tr><td colspan=\"2\" style=\"padding:4pt 0 7pt 0;font-weight:bold\"><b>FAIL = REPORT TO OFFICE WITH PICTURES</b></td></tr><tr><td colspan=\"2\" style=\"border-top:0.7pt solid #666666;font-size:12pt;font-weight:bold;padding:7pt 0 4pt 0\"><b>4. RELEASE AUTHORIZATION</b></td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">All checklist items pass</td></tr><tr><td width=\"18pt\" style=\"padding:3pt 2pt 2pt 0\"><table width=\"9pt\" style=\"width:9pt\"><tr><td style=\"border:0.7pt solid black;height:8pt;padding:0;font-size:1pt\">&#160;</td></tr></table></td><td style=\"padding:2pt 0 5pt 0;align:left\">If checklist items failed, proper procedures were followed</td></tr><tr><td colspan=\"2\" style=\"padding:8pt 0 0 0\">Date  ____________________________________</td></tr><tr><td colspan=\"2\" style=\"padding:8pt 0 0 0\">Signature  ____________________________________</td></tr></table>";
+        const scope = search.load({id:scopeId});
+        scope.filters = scope.filters.filter(f=>f.join || f.name!=='status').concat(search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:ids}));
+        const col=search.createColumn({name:'internalid',summary:search.Summary.GROUP});
+        scope.columns=[col];
+        const visible=new Set();
+        scope.run().each(row=>{visible.add(text(row.getValue(col)));return true;});
+        if(ids.some(id=>!visible.has(id))) throw Error('A selected shipment is unavailable. Refresh and select again.');
+        const saved=search.load({id:'customsearch_container_receipt_3'});
+        const filters=saved.filters.slice();
+        // Receipt joins can repeat a shipment line for every lot or bin.
+        const line=search.createColumn({name:'inboundshipmentitemid'});
+        saved.columns=saved.columns.concat(line);
+        const packets=ids.map(id=>{
+            if(runtime.getCurrentScript().getRemainingUsage()<85)throw Error('Select fewer containers per PDF.');
+            saved.filters=filters.concat(search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id}));
+            const rows=[],seen=new Set();
+            let count=0;
+            saved.run().each(row=>{
+                if(++count>=4000)throw Error('Too many joined rows for shipment '+id+'.');
+                const key=text(row.getValue(line));
+                if(!key)throw Error('Missing shipment line ID on shipment '+id+'.');
+                if(!seen.has(key)){seen.add(key);rows.push(row);}
+                return true;
+            });
+            if(!rows.length)throw Error('No printable items for shipment '+id+' in the container receipt search.');
+            const renderer=pdfRender.create();
+            renderer.setTemplateById({id:123});
+            renderer.addSearchResults({templateName:'results',searchResult:rows});
+            const xml=renderer.renderAsString();
+            const start=xml.indexOf('<pdf>'),end=xml.lastIndexOf('</body>');
+            if(start<0||end<start||!xml.includes('Count Work'))throw Error('Review the Molisana container receipt template before printing.');
+            return xml.slice(start,end)+sheet+'</body></pdf>';
+        });
+        const pdf=pdfRender.xmlToPdf({xmlString:'<?xml version="1.0"?><!DOCTYPE pdf PUBLIC "-//big.faceless.org//report" "report-1.1.dtd"><pdfset>'+packets.join('')+'</pdfset>'});
+        return {pdf:pdf.getContents()};
+    }
+
     function readSearch(filters = {}) {
         const searchId = runtime.getCurrentScript().getParameter({name: PARAM});
         if (!searchId) throw Error('Set the deployment parameter ' + PARAM + ' to your inbound shipment saved search ID.');
@@ -1096,61 +1142,22 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             setTimeout(() => URL.revokeObjectURL(href), 1000);
         }
 
-        function printSelectedShipments() {
-            const selected = selectedVisibleShipments();
-            if (!selected.length) return;
-            const fmt = v => escape(v == null || v === '' ? '—' : v);
-            const note = (label, value) => value ? '<div class="rc-sub"><b>' + escape(label) + '</b> ' + escape(value) + '</div>' : '';
-            const itemCols = data.columns.filter(c => c.section === 'item');
-            const pallets = itemCols.find(c => c.label.trim().replace(/\s+/g,' ').toLowerCase() === 'qty pallets expected');
-            const printArea = $('print-receipts');
-            printArea.innerHTML = selected.map(s => {
-                const col = name => shipmentColumns.find(c => (c.name || c.key) === name);
-                const get = name => {
-                    const c = col(name);
-                    return c ? plainCell(s.cells[c.key]) : '';
-                };
-                const id = fmt(get('shipmentnumber'));
-                const container = fmt(get('custrecord157'));
-                const week = shipmentEtaWeeks(s).map(w => w.week).join(', ');
-                const stage = milestone(s, undefined, true).label;
-                const fields = (entries, style) => {
-                    const cells = entries.filter(([name]) => !name || col(name)).map(([name,label,value]) =>
-                        '<div><span class="rc-key">' + escape(label) + '</span>' + fmt(name ? get(name) : value) + '</div>');
-                    return cells.length ? '<div class="rc-grid ' + style + '">' + cells.join('') + '</div>' : '';
-                };
-                const rows = s.lines.map(line => {
-                    const value = name => {
-                        const c = itemCols.find(x => x.name === name && (!x.join || name.startsWith('custrecord_')));
-                        return c ? plainCell(line.cells[c.key]) : '';
-                    };
-                    const qc = dropdownOptions.qcStatus.find(x => x.id === line.qcOriginal);
-                    const labels = value('custrecord_mi_label_instructions') || line.purchaseMemo;
-                    const location = value('receivinglocation') || line.detail.location;
-                    return '<tr><td><strong>' + fmt(value('item')) + '</strong><div class="rc-sub">' + escape(value('description')) +
-                        '</div>' + note('Instructions',labels) + note('Memo',value('custrecord_mi_ibs_item_memo')) +
-                        '</td><td><strong>' + fmt(value('purchaseorder')) + '</strong><div class="rc-sub">' + fmt(location) +
-                        '</div>' + note('QC',qc ? qc.name : value('custrecord_mi_qc_status')) + note('Issue',value('custrecord_mi_open_issue')) +
-                        '</td><td>' + fmt(value('quantityexpected')) + '</td><td>' + fmt(pallets && plainCell(line.cells[pallets.key])) +
-                        '</td><td>' + fmt(value('quantityreceived')) + '</td><td>' + fmt(value('quantityremaining')) + '</td></tr>';
-                });
-                return '<article><div class="rc-head"><div><div class="rc-brand">MOLISANA IMPORTS</div><h2>Inbound Container Receipt</h2></div>' +
-                    '<div class="rc-id">' + container + '<div>' + id + '</div></div></div>' +
-                    fields([['custrecord158','Seal number'],['custrecord_mi_container_type','Container type'],['','Transit status',stage],['totalPallets','Total pallets']], 'rc-band') +
-                    fields([['expectedshippingdate','Expected shipping'],['custrecord_port_eta','Port ETA'],['','ETA week',week],['vesselnumber','Vessel'],
-                        ['custrecord_voyage_reference','Voyage reference'],['custrecord_mi_ibs_port_dest','Port destination'],
-                        ['custrecord_mi_ibs_customs_cleared','Customs cleared'],['custrecord_mi_ibs_pickup_number','Pickup number'],
-                        ['custrecord_mi_drayage','Assigned drayage'],['custrecord_mi_assigned_lumper','Assigned lumper']], '') +
-                    (col('custrecord_mi_ibs_shipper_name') ? '<div class="rc-note"><strong>Shipper Name</strong> &nbsp;' + fmt(get('custrecord_mi_ibs_shipper_name')) + '</div>' : '') +
-                    fields([['custrecord_mi_ibs_ocean_date','Ocean'],['custrecord_mi_ibs_port_date','Port'],['custrecord_mi_ibs_terminal_date','Terminal'],
-                        ['custrecord_mi_ibs_yard_date','Yard'],['custrecord_inbship_empty_at_terminal','Emptied']], 'rc-dates') +
-                    (get('memo') ? '<div class="rc-note"><strong>Shipment memo</strong> &nbsp;' + escape(get('memo')) + '</div>' : '') +
-                    '<table><colgroup>' + [33,23,12,9,11,12].map(w => '<col style="width:' + w + '%">').join('') +
-                    '</colgroup><thead><tr class="rc-context"><th colspan="6"><span>' + id + ' &nbsp; / &nbsp; ' + container + '</span>ITEMS &nbsp; ' + rows.length +
-                    '</th></tr><tr><th>Item / instructions</th><th>PO / receiving location</th><th>Expected</th><th>Pallets</th><th>Received</th><th>Remaining</th></tr></thead>' +
-                    '<tbody>' + rows.join('') + '</tbody></table><div class="rc-sign"><span>Received by</span><span>Date</span><span>Signature</span></div></article>';
-            }).join('');
-            try { window.print(); } finally { printArea.innerHTML = ''; }
+        async function printSelectedShipments() {
+            const selected=selectedVisibleShipments();
+            if(busy || !selected.length)return;
+            const ids=selected.map(s=>String(s.id));
+            if(Object.values(edits).some(e=>ids.includes(String(e.shipmentId))))return message('Submit pending changes for the selected shipments before printing.',true);
+            setBusy(true);message('Preparing container receipts…');
+            try {
+                const {pdf}=await request('containerPacket',{}, {ids});
+                const bytes=Uint8Array.from(atob(pdf),c=>c.charCodeAt(0));
+                const href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+                const link=document.createElement('a');
+                link.href=href;link.download='Container-receipts-'+ids.length+'.pdf';
+                document.body.appendChild(link);link.click();link.remove();
+                setTimeout(()=>URL.revokeObjectURL(href),60000);
+                message('Container receipt PDF ready for '+ids.length+' shipment(s).');
+            } catch(e){message(e.message,true);} finally{setBusy(false);}
         }
 
         function cnContainerValues(shipment, column) {
