@@ -858,6 +858,29 @@ const identity = row => JSON.stringify([
         return '';
     }
 
+    // The receiving subrecord can repeat every saved split of a lot.
+    // Only collapse a uniform expansion of the complete, balanced IBS line.
+    function reconcileSplits(row,saved,d){
+        if(!saved || !saved.lots.length || row.lots.length<=saved.lots.length)return;
+        const factor=row.lots.length/saved.lots.length;
+        if(!Number.isInteger(factor) || row.lots.some(a=>a.bin))return;
+        const total=saved.lots.reduce((n,a)=>n+a.qty,0);
+        if(!Number.isFinite(total)||Math.abs(total-row.remaining*row.rate)>EPSILON)return;
+        const key=a=>JSON.stringify([a.lot,a.expiry,a.qty]);
+        const expected=new Map(), seen=new Map(), keep=[], extra=[];
+        for(const a of saved.lots)expected.set(key(a),(expected.get(key(a))||0)+1);
+        row.lots.forEach((a,i)=>{
+            const k=key(a),n=(seen.get(k)||0)+1;
+            seen.set(k,n);
+            if(n<=expected.get(k))keep.push(a);
+            else extra.push(i);
+        });
+        for(const [k,n] of expected)if(seen.get(k)!==n*factor)return;
+        if(alignReceiptLots({ids:row.ids,lots:keep},saved))return;
+        for(const line of extra.reverse())d.removeLine({sublistId:'inventoryassignment',line});
+        row.lots=keep;
+    }
+
     function applyReceiptStatuses(d,lots){
         const sublistId='inventoryassignment';
         lots.forEach((a,line)=>{
@@ -919,6 +942,7 @@ const identity = row => JSON.stringify([
                 r.selectLine({sublistId,line});
                 row.lots=assignments();
                 if(!(rate>0))throw Error('Check the unit conversion for '+row.item);
+                reconcileSplits(row,saved.get(key),r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'}));
                 const base=row.lots.reduce((n,a)=>n+a.qty,0);
                 row.assigned=base/rate;
                 if(Math.abs(remaining*rate-base)>EPSILON)row.problem='Assigned '+Number(row.assigned.toFixed(8))+' of '+remaining;
