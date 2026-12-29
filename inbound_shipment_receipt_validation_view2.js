@@ -707,6 +707,21 @@ function itemRules(itemId) {
     }
 
     // Recheck current quantities and assignments before saving the IBS record.
+    // NetSuite may omit inventorystatus on loaded IBS assignments.
+    function reuseSavedStatuses(rows, savedRows) {
+        const key = r => JSON.stringify([text(r.number).trim(), text(r.expiry), Number(r.quantity)]);
+        const matches = new Map(), counts = new Map();
+        for (const r of savedRows) {
+            const k = key(r);
+            matches.set(k, matches.has(k) ? '' : text(r.status));
+        }
+        for (const r of rows) counts.set(key(r), (counts.get(key(r)) || 0) + 1);
+        for (const r of rows) {
+            const k = key(r);
+            if (!r.status && counts.get(k) === 1 && matches.get(k)) r.status = matches.get(k);
+        }
+    }
+
     function validateRows(rows, detail) {
         if (!Array.isArray(rows)) throw Error('Invalid inventory detail rows.');
         let total = 0;
@@ -734,7 +749,7 @@ function itemRules(itemId) {
         return total;
     }
 
-    function currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) {
+    function currentSearchState(shipmentId, poId, itemId, inventoryId, lineId) {
         const saved = search.load({id:SEARCH_ID});
         saved.columns = saved.columns.filter(c => !(join(c) === 'inboundshipmentitem' && ['internalid','id'].includes(c.name)));
         if (!saved.columns.some(c => !join(c) && c.name === 'inboundshipmentitemid')) saved.columns = saved.columns.concat(search.createColumn({name:'inboundshipmentitemid'}));
@@ -768,7 +783,7 @@ function itemRules(itemId) {
             if (batch.length < 1000) break;
         }
         if (!state) throw Error('The shipment item or inventory detail changed. Refresh the page before submitting.');
-        return snapshot(state);
+        return state;
     }
 
     function writeAssignments(shipment, index, rows, detail) {
@@ -890,6 +905,13 @@ const identity = row => JSON.stringify([
                     log.debug({title:'IBS QC Status changed',details:{shipmentId,itemId,lineId,previous:current,status:desired}});
                 }
             }
+            let savedState;
+            const currentState = () => savedState || (savedState = currentSearchState(shipmentId, poId, itemId, inventoryId, lineId));
+            const restoreMissing = (rows, detail) => {
+                if (inventoryId && detail.rules.statuses && Array.isArray(rows) && rows.some(r => !r.status)) {
+                    reuseSavedStatuses(rows, currentState().inventory.rows);
+                }
+            };
             if (change.locationId !== undefined) {
                 itemScope(shipmentId, itemId, poId, lineId);
                 const desiredLocation = text(validId(change.locationId));
@@ -901,6 +923,7 @@ const identity = row => JSON.stringify([
                     const detail = getDetail({shipmentId,lineId,itemId,inventoryId,poId}, shipment);
                     const rowsToValidate = change.rows !== undefined ? change.rows : detail.inventory.rows;
                     detail.bins = detail.rules.bins ? options('bin', [['location','anyof',desiredLocation],'AND',['inactive','is','F']], 'binnumber') : [];
+                    restoreMissing(rowsToValidate, detail);
                     validateRows(rowsToValidate, detail);
                     shipment.setSublistValue({sublistId:'items',fieldId:'receivinglocation',line:index,value:Number(desiredLocation)});
                     changed.add(index);
@@ -908,9 +931,10 @@ const identity = row => JSON.stringify([
             }
             if (change.rows === undefined) continue;
             const detail = getDetail({shipmentId, lineId, itemId, inventoryId, poId}, shipment);
-            if (currentSearchSnapshot(shipmentId, poId, itemId, inventoryId, lineId) !== change.snapshot) {
+            if (snapshot(currentState()) !== change.snapshot) {
                 throw Error('Shipment quantities or inventory details changed for ' + detail.item + '. Refresh the page before submitting.');
             }
+            restoreMissing(change.rows, detail);
             const total = validateRows(change.rows, detail);
             changed.add(index);
             try {
