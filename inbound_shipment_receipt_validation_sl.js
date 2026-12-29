@@ -968,7 +968,7 @@ const identity = row => JSON.stringify([
                     reconcileSplits(current,saved.get(row.key),detail);
                     applyReceiptStatuses(detail,row.lots);
                     if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
-                        throw Error('Inventory detail changed for '+row.item+'. Check quantities and status IDs '+JSON.stringify(assignments().map(a=>[a.qty,a.status,a.expiry,a.bin,a.lot===row.lots[0].lot])));
+                        throw Error('Inventory detail changed for '+row.item+'. Review before receiving.');
                 }
                 r.commitLine({sublistId});
             }
