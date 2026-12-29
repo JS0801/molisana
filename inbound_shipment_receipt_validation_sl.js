@@ -2,8 +2,8 @@
  * @NApiVersion 2.1
  * @NScriptType Suitelet
  */
-define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode','N/render'],
-(search, record, runtime, url, file, log, format, crypto, encode, pdfRender) => {
+define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/format', 'N/crypto', 'N/encode','N/cache','N/render'],
+(search, record, runtime, url, file, log, format, crypto, encode, cache, pdfRender) => {
     const TITLE = 'Inbound Shipment Receipt Validation (Admin)';
     const TRANSIT_FIELD = 'custrecord_transit_status';
     const VOYAGE_FIELD = 'custrecord_voyage_reference';
@@ -144,7 +144,11 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 writeJson(context,{ok:true,data});return;
             }
             let result;
-            if (action === 'list') result = readSearch(context.request.parameters);
+            if((action==='previewReceipt'||action==='confirmReceipt') && context.request.method==='POST')
+                result=receiveShipment(action,JSON.parse(context.request.body||'{}'),session);
+            else if((action==='attachPhoto'||action==='removePhoto') && context.request.method==='POST') result=shipmentPhotos(action,JSON.parse(context.request.body||'{}'),session.userId);
+            else if(action==='photoList'||action==='photoRead') result=shipmentPhotos(action,context.request.parameters,session.userId);
+            else if (action === 'list') result = readSearch(context.request.parameters);
             else if (action === 'save' && context.request.method === 'POST') {
                 result = saveDetails(JSON.parse(context.request.body || '{}'), session.userId);
             } else throw Error('Invalid request.');
@@ -165,6 +169,69 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
     }
 
     // Load the configured search; keep its existing filters and column labels.
+    const PHOTO_FOLDER=508112;
+    function shipmentPhotos(action,p,actor) {
+        if(runtime.accountId.toUpperCase()!=='4975346') throw Error('Check photo storage configuration.');
+        const id=validId(p.shipmentId),line=p.lineId?validId(p.lineId):'';
+        const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
+        const extra=[search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id})];
+        if(action==='attachPhoto'||action==='removePhoto') extra.push(search.createFilter({name:'status',operator:search.Operator.ANYOF,values:'inTransit'}));
+        scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat(extra);
+        if(!scope.run().getRange({start:0,end:1}).length)throw Error('Shipment unavailable or no longer editable. Refresh.');
+        const shipment=record.load({type:'inboundshipment',id});
+        if(line)findLine(shipment,line);
+        const fieldId='custrecord_mi_ibs_photo_files';
+        const photos=JSON.parse(shipment.getValue({fieldId})||'[]');
+        const target=line?'line'+line:'container';
+        const prefix='IBS'+id+'_'+target+'_';
+        const owned=photos.filter(x=>x.target===target);
+        if(action==='photoList')return owned.map(x=>String(x.id));
+        if(action==='photoRead'){
+            if(!owned.some(x=>String(x.id)===validId(p.fileId)))throw Error('Photo unavailable.');
+            const f=file.load({id:validId(p.fileId)});
+            if(Number(f.folder)!==PHOTO_FOLDER||!f.name.startsWith(prefix)||f.fileType!==file.Type.JPGIMAGE) throw Error('Photo unavailable.');
+            return f.getContents();
+        }
+        const saveIndex=()=>{
+            const value=JSON.stringify(photos);
+            if(value.length>100000)throw Error('Shipment photo field is full.');
+            shipment.setValue({fieldId,value});
+            shipment.save({enableSourcing:false,ignoreMandatoryFields:false});
+        };
+        const selected=action==='removePhoto'?validId(p.fileId):(p.replaceId?validId(p.replaceId):'');
+        const index=selected?photos.findIndex(x=>x.target===target&&String(x.id)===selected):-1;
+        if(action==='removePhoto'){
+            if(index<0)throw Error('Photo already changed. Reopen the gallery.');
+            photos.splice(index,1);
+            saveIndex();
+            log.audit({title:'IBS photo reference removed',details:{id,target,fileId:selected,actor}});
+            return {removed:selected};
+        }
+        const bytes=p.jpeg;
+        if(typeof bytes!=='string'||bytes.length>1500000||!bytes.startsWith('/9j/')||bytes.length%4||/[^A-Za-z0-9+/=]/.test(bytes))throw Error('Choose a smaller JPEG image.');
+        if(!/^[a-f0-9]{32}$/.test(p.token))throw Error('Invalid photo identifier.');
+        const name=prefix+p.token+'.jpg';
+        const existing=owned.find(x=>x.token===p.token);
+        if(existing)return {fileId:String(existing.id)};
+        if(selected&&index<0)throw Error('Photo already changed. Reopen the gallery.');
+        if(index<0&&photos.length>=800)throw Error('The shipment photo index is full.');
+        const shipmentNo=shipment.getValue({fieldId:'shipmentnumber'})||'';
+        const f=file.create({name,fileType:file.Type.JPGIMAGE,contents:bytes,folder:PHOTO_FOLDER,isOnline:false,
+            description:'Inbound shipment '+shipmentNo+' (ID '+id+') · '+(line?'Item image · Line key '+line:'Container image')+' · Employee '+actor});
+        const fileId=f.save();
+        try{
+            const entry={target,id:String(fileId),token:p.token};
+            if(index<0)photos.push(entry);
+            else photos[index]=entry;
+            saveIndex();
+        }catch(e){
+            try{file.delete({id:fileId});}catch(cleanup){log.error({title:'Unattached photo '+fileId,details:cleanup});}
+            throw e;
+        }
+        log.audit({title:index<0?'IBS photo saved':'IBS photo replaced',details:{id,target,fileId,previousId:selected,actor}});
+        return {fileId:String(fileId)};
+    }
+
     // Render the saved-search template once per shipment. Never mix headers across containers.
     function containerPacket(raw, scopeId) {
         if (!Array.isArray(raw) || !raw.length) throw Error('Select a shipment to print.');
@@ -290,7 +357,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                     }
                     const editable = shipmentStatus === 'inTransit' || (!shipmentStatus &&
                         [rawStatus, statusLabel].some(value => value.replace(/\s+/g, '').toLowerCase() === 'intransit'));
-                    groups.set(shipmentId, {id:shipmentId, editable, cells:{}, lines:new Map()});
+                    groups.set(shipmentId, {id:shipmentId, editable, canReceive:editable||shipmentStatus==='partiallyReceived'||(!shipmentStatus&&[rawStatus,statusLabel].some(x=>x.replace(/\s/g,'').toLowerCase()==='partiallyreceived')), cells:{}, lines:new Map()});
                 }
                 const shipment = groups.get(shipmentId);
                 if (!shipment.lines.has(lineId)) shipment.lines.set(lineId, {id: lineId, itemId, cells: {}, hasDetail: false});
@@ -728,6 +795,209 @@ const identity = row => JSON.stringify([
         });
     }
 
+    function receiptNumbers(id) {
+        const cols=['internalid','tranid'].map(name=>search.createColumn({name,join:'itemReceipt'}));
+        const numbers={};
+        search.create({type:'inboundshipment',filters:[['internalid','anyof',id]],columns:cols}).run().each(row=>{
+            const key=text(row.getValue(cols[0]));
+            if(key) numbers[key]=text(row.getValue(cols[1]))||('#'+key);
+            return true;
+        });
+        return numbers;
+    }
+
+    // The bulk record defaults statuses to Good. Use the saved IBS inventoryDetail
+    // join, since the IBS subrecord can omit inventorystatus even when populated.
+    function savedReceiptLines(id){
+        const cols=['inboundshipmentitemid','receivinglocation','item','purchaseorder'].map(name=>search.createColumn({name}))
+            .concat(['inventorynumber','quantity','status','expirationdate'].map(name=>search.createColumn({name,join:'inventoryDetail'})));
+        const source=new Map();
+        let count=0;
+        search.create({type:'inboundshipment',filters:[['internalid','anyof',id]],columns:cols}).run().each(result=>{
+            if(++count>=4000)throw Error('Too many inventory assignments to verify safely.');
+            const get=i=>text(result.getValue(cols[i]));
+            const key=get(0);
+            if(!source.has(key))source.set(key,{location:get(1),item:get(2),po:get(3),lots:[]});
+            const line=source.get(key);
+            if(line.location!==get(1)||line.item!==get(2)||line.po!==get(3))throw Error('Conflicting shipment data on line '+key);
+            if(Number(get(5))!==0)line.lots.push({lot:text(result.getText(cols[4])||get(4)),qty:Number(get(5)),status:get(6),
+                expiry:get(7)?isoDate(format.parse({value:get(7),type:format.Type.DATE})):''});
+            return true;
+        });
+        return source;
+    }
+
+    function alignReceiptLots(row,saved){
+        if(!saved||!saved.location||saved.location!==row.ids[2])return 'Receiving location differs from the shipment';
+        if(saved.item!==row.ids[0]||saved.po!==row.ids[1])return 'Item or PO differs from the shipment';
+        const pending=saved.lots.slice();
+        if(!pending.length||pending.length!==row.lots.length)return 'Check saved lot assignments and statuses';
+        for(const a of row.lots){
+            const matches=pending.filter(b=>a.lot===b.lot&&a.expiry===b.expiry&&Math.abs(a.qty-b.qty)<=EPSILON);
+            if(!matches.length||matches.some(b=>b.status!==matches[0].status))return 'Missing or ambiguous lot assignment for '+a.lot;
+            const match=matches[0];
+            if(!/^[1-9]\d*$/.test(match.status))return 'Missing inventory status for '+a.lot;
+            a.status=match.status;
+            pending.splice(pending.indexOf(match),1);
+        }
+        return '';
+    }
+
+    function applyReceiptStatuses(d,lots){
+        const sublistId='inventoryassignment';
+        lots.forEach((a,line)=>{
+            const current=()=>text(d.getSublistValue({sublistId,line,fieldId:'inventorystatus'}));
+            if(current()===a.status)return;
+            d.selectLine({sublistId,line});
+            d.setCurrentSublistValue({sublistId,fieldId:'inventorystatus',value:Number(a.status)});
+            d.commitLine({sublistId});
+            if(current()!==a.status)throw Error('Unable to apply the shipment status for '+a.lot);
+        });
+    }
+
+    function prepareReceipt(id) {
+        const saved=savedReceiptLines(id);
+        const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
+        scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat([
+            search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id}),
+            search.createFilter({name:'status',operator:search.Operator.ANYOF,values:['inTransit','partiallyReceived']})
+        ]);
+        const cols=['inboundshipmentitemid','custrecord157'].map(name=>search.createColumn({name}));
+        scope.columns=cols;
+        const allowed=new Set();
+        let container='';
+        scope.run().each(row=>{
+            allowed.add(text(row.getValue(cols[0])));
+            container=text(row.getValue(cols[1]));
+            return true;
+        });
+        if(!allowed.size) throw Error('Shipment unavailable for receiving. Refresh the list.');
+        const r=record.load({type:record.Type.RECEIVE_INBOUND_SHIPMENT,id,isDynamic:true});
+        const sublistId='receiveitems', lines=[];
+        const plan={id,container,shipment:text(r.getValue({fieldId:'inboundshipmentnumber'})),
+            date:format.format({value:r.getValue({fieldId:'trandate'}),type:format.Type.DATE}),lines};
+        const count=r.getLineCount({sublistId});
+        function assignments() {
+            const d=r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'});
+            const rows=[];
+            for(let j=0;j<d.getLineCount({sublistId:'inventoryassignment'});j++){
+                const get=fieldId=>d.getSublistValue({sublistId:'inventoryassignment',line:j,fieldId});
+                const qty=Number(get('quantity'));
+                if(!(qty>0 && Number.isFinite(qty)))throw Error('Check the saved inventory assignment quantities.');
+                rows.push({lot:text(get('receiptinventorynumber')),qty,status:text(get('inventorystatus')),
+                    bin:text(get('binnumber')),expiry:isoDate(get('expirationdate'))});
+            }
+            return rows;
+        }
+        for(let line=0;line<count;line++){
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            const label=fieldId=>text(r.getSublistText({sublistId,line,fieldId})||get(fieldId));
+            const key=text(get('id')), remaining=Number(get('quantityremaining')),rate=Number(get('unitrate'));
+            if(!allowed.has(key))throw Error('The receipt contains lines outside this view. Refresh the shipment.');
+            const row={key,item:label('item'),po:label('purchaseorder'),location:label('receivinglocation'),
+                unit:label('unit'),rate,remaining,received:Number(get('quantityreceived')),qty:0,lots:[],
+                ids:['item','purchaseorder','receivinglocation','unit'].map(k=>text(get(k)))};
+            lines.push(row);
+            if(!Number.isFinite(remaining)||remaining<0)throw Error('Check the remaining quantity for '+row.item);
+            const required=yes(get('inventorydetailreq'))||yes(get('isnumbered'));
+            if(remaining>0 && yes(get('inventorydetailset'))){
+                r.selectLine({sublistId,line});
+                row.lots=assignments();
+                if(!(rate>0))throw Error('Check the unit conversion for '+row.item);
+                const base=row.lots.reduce((n,a)=>n+a.qty,0);
+                row.assigned=base/rate;
+                if(Math.abs(remaining*rate-base)>EPSILON)row.problem='Assigned '+Number(row.assigned.toFixed(8))+' of '+remaining;
+                if(yes(get('isnumbered'))&&row.lots.some(x=>!x.lot))row.problem='Missing lot or serial number';
+            }else if(remaining>0 && required)row.problem='Missing inventory detail';
+            if(remaining>0 && !row.location)row.problem='Missing receiving location';
+            if(remaining>0 && !row.problem){
+                row.problem=alignReceiptLots(row,saved.get(key));
+                if(!row.problem)row.qty=remaining;
+            }
+        }
+        plan.ready=lines.some(x=>x.qty>0)&&!lines.some(x=>x.problem);
+        if(!plan.ready)return {r,plan};
+        lines.forEach((row,line)=>{
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            if(row.qty || yes(get('receiveitem'))){
+                r.selectLine({sublistId,line});
+                r.setCurrentSublistValue({sublistId,fieldId:'receiveitem',value:row.qty>0});
+                if(row.qty){
+                    r.setCurrentSublistValue({sublistId,fieldId:'quantitytobereceived',value:row.qty});
+                    applyReceiptStatuses(r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'}),row.lots);
+                    if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
+                        throw Error('Inventory detail changed for '+row.item+'. Review before receiving.');
+                }
+                r.commitLine({sublistId});
+            }
+        });
+        lines.forEach((row,line)=>{
+            const get=fieldId=>r.getSublistValue({sublistId,line,fieldId});
+            if(text(get('id'))!==row.key || yes(get('receiveitem'))!==(row.qty>0) ||
+                (row.qty && Number(get('quantitytobereceived'))!==row.qty))
+                throw Error('NetSuite could not validate the receipt for '+row.item);
+        });
+        function verifyReceipt(){
+            lines.forEach((row,line)=>{
+                if(!row.qty)return;
+                const get=fieldId=>text(r.getSublistValue({sublistId,line,fieldId}));
+                if(get('id')!==row.key||get('receivinglocation')!==row.ids[2]||get('item')!==row.ids[0]||get('purchaseorder')!==row.ids[1])
+                    throw Error('Receiving location or line changed for '+row.item);
+                r.selectLine({sublistId,line});
+                if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
+                    throw Error('NetSuite changed the inventory assignments for '+row.item);
+
+            });
+        }
+        verifyReceipt();
+        return {r,plan,verifyReceipt};
+    }
+
+    function receiveShipment(action,p,session){
+        const id=validId(p.shipmentId), actor=session.userId;
+        if(!session.external && String(runtime.getCurrentUser().role)!=='3'){
+            const employee=search.lookupFields({type:search.Type.EMPLOYEE,id:actor,columns:['isinactive','custentity_external_portal_access']});
+            if(yes(employee.isinactive)||!(employee.custentity_external_portal_access||[]).some(x=>String(x.value)==='9'))
+                throw Error('Admin access is required to receive shipments.');
+        }
+        const store=cache.getCache({name:'mi_ibs_receiving_v1',scope:cache.Scope.PRIVATE});
+        const key='preview_'+id+'_'+actor+'_'+(session.ts||'internal'), lock='posting_'+id;
+        if(store.get({key:lock}))throw Error('Receiving was recently submitted. Check the shipment and related receipts before continuing.');
+        const {r,plan,verifyReceipt}=prepareReceipt(id);
+        const hash=crypto.createHash({algorithm:crypto.HashAlg.SHA256});
+        hash.update({input:JSON.stringify(plan)});
+        const digest=hash.digest({outputEncoding:encode.Encoding.HEX});
+        if(action==='previewReceipt'){
+            const token=Date.now()+'_'+digest;
+            store.put({key,value:token,ttl:300});
+            return {plan,token};
+        }
+        if(action!=='confirmReceipt'||!plan.ready||!p.token||p.token!==store.get({key})||
+           p.token.split('_')[1]!==digest||Date.now()-Number(p.token.split('_')[0])>300000)
+            throw Error('Receipt preview changed or expired. Close and review again.');
+        const before=receiptNumbers(id);
+        if(store.get({key:lock})||store.get({key})!==p.token)throw Error('Check the shipment for an existing receipt.');
+        const fresh=savedReceiptLines(id);
+        for(const row of plan.lines.filter(x=>x.qty)){
+            const copy={...row,lots:row.lots.map(a=>({...a}))};
+            if(alignReceiptLots(copy,fresh.get(row.key))||JSON.stringify(copy.lots)!==JSON.stringify(row.lots))
+                throw Error('Shipment status or receiving location changed. Review again.');
+        }
+        verifyReceipt();
+        store.put({key:lock,value:p.token,ttl:300});
+        store.remove({key});
+        if(store.get({key:lock})!==p.token)throw Error('Another receipt request is in progress.');
+        log.audit({title:'IBS receive confirmed',details:{id,actor,lines:plan.lines.map(l=>[l.key,l.qty])}});
+        const reference=r.save();
+        log.audit({title:'IBS receive submitted',details:{id,actor,reference}});
+        let receipts=[];
+        try{
+            const after=receiptNumbers(id);
+            receipts=Object.keys(after).filter(k=>!before[k]).map(k=>after[k]);
+        }catch(e){log.error({title:'IBS receipt lookup',details:e});}
+        return {reference,receipts};
+    }
+
     function saveDetails(payload, actorId) {
         const shipmentId = validId(payload.shipmentId);
         if (!Array.isArray(payload.lines) || (!payload.lines.length && !HEADER_EDITS.some(config => payload[config.key] !== undefined))) throw Error('No changes to submit.');
@@ -858,6 +1128,12 @@ const identity = row => JSON.stringify([
             headerChanges.push(TRANSIT_FIELD);
         }
         const id = shipment.save({enableSourcing: true, ignoreMandatoryFields: false});
+        if(payload.lines.some(line=>line.rows && !line.rows.length)){
+            const reload=record.load({type:'inboundshipment',id,isDynamic:false});
+            for(const line of payload.lines.filter(l=>l.rows && !l.rows.length)){
+                if(readAssignments(reload,findLine(reload,line.lineId)).rows.length) throw Error('NetSuite retained the last inventory assignment. Refresh to review the saved shipment.');
+            }
+        }
         log.audit({title: 'IBS line changes saved', details: {shipmentId: id, lines: Array.from(changed), transitChanged, headerChanges, userId: actorId}});
         return {id, lines: changed.size, transitChanged, headerChanges};
     }
@@ -882,7 +1158,7 @@ const identity = row => JSON.stringify([
     }
 
     function styles() {
-        return `#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
+        return `.mi-uploaded{display:flex;gap:4px;max-width:150px;overflow-x:auto;scrollbar-width:thin;margin:3px auto;min-width:1px;min-height:1px}.mi-uploaded:empty{margin:0}.mi-uploaded button{display:block;flex:0 0 46px;width:46px;height:46px;padding:0;overflow:hidden;border:1px solid #ccd8e6;border-radius:6px;background:#f5f8fc;cursor:zoom-in}.mi-uploaded button img{width:100%;height:100%;object-fit:contain;pointer-events:none}.mi-photo-cell .photo-controls{margin:4px auto 0}.mi-photo-cell .photo-controls button:has(.mi-photo-count){display:flex;gap:4px;padding:0 6px;width:auto;color:#164c87}.mi-photo-count{font:600 12px Arial;pointer-events:none}#cameraDialog{width:min(540px,88vw);max-height:85vh;overflow:auto;padding:18px;color:#142d48}#cameraDialog video[hidden],#cameraDialog button[hidden]{display:none!important}#cameraDialog video{max-height:32vh!important;width:100%}.pic-head,.pic-tools{display:flex;align-items:center;gap:10px;margin:10px 0}.pic-head{justify-content:space-between;font-size:16px}.pic-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(126px,1fr));gap:10px;max-height:40vh;overflow:auto}.pic-grid>div{background:#f2f6fb;padding:7px;border-radius:8px}.pic-grid img{width:100%;height:108px;object-fit:contain;cursor:zoom-in;display:block}.pic-grid>div:has(.zoom){grid-column:1/-1}.pic-grid img.zoom{height:auto;cursor:zoom-out}.pic-grid button{font-size:11px;padding:3px;margin-left:6px}.pic-grid span{color:#295977;font-size:12px}#attachPhotos{background:#185fba;color:white}#shipments>tbody>tr.milestone-late>td{background:#ffd7d7!important}#shipments>tbody>tr.milestone-late>td:first-child{box-shadow:inset 4px 0 #b42318}.line-tools,.photo-controls{display:flex;align-items:center;gap:7px;width:max-content}.line-tools .shipment-select{margin:0;width:14px;height:14px}.photo-controls{margin-top:3px;min-width:45px;justify-content:center}.photo-controls button{width:24px;height:24px;display:grid;place-items:center;padding:0;font-size:16px;line-height:1}.photo-controls svg{width:14px;height:14px;pointer-events:none}.photo-controls img{cursor:pointer}#cameraDialog{border:0;border-radius:10px;max-width:90vw}#cameraDialog::backdrop{background:#10203888}#cameraDialog video{display:block;max-width:80vw;max-height:60vh}.filter-field{position:relative}.filter-choices{position:absolute;top:100%;left:0;right:0;max-height:250px;overflow:auto;background:white;border:1px solid #bdc7d8;border-radius:5px;box-shadow:0 8px 20px #122d4a22;z-index:5}.filter-choices button{display:block;width:100%;text-align:left;border:0;border-radius:0;font-weight:normal}.filter-choices button:hover{background:#e8eef7}.inv-entry{display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:16px}.inv-entry label{flex:1;min-width:120px}.inventory-icon{width:20px;height:20px;object-fit:contain}.detail-button{border:0!important;background:transparent!important;padding:3px!important}*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#24364b;font:13px Arial,sans-serif}main{margin:20px;border:1px solid #d7dde7;border-radius:8px;overflow:hidden;background:white}header{background:#122d4a;color:white;padding:22px;display:flex;justify-content:space-between;align-items:center;gap:20px}h1{font-size:22px;margin:0}header p{margin:7px 0 0;color:#c4d2e1}button{cursor:pointer;background:white;color:#24364b;border:1px solid #bdc7d8;border-radius:5px;padding:8px 13px;font-weight:bold}button.primary{background:#1664c0;border-color:#1664c0;color:white}button:disabled{opacity:.5;cursor:default}.metrics{display:flex;gap:14px;background:#f8fafc;padding:18px}.metrics>div{background:white;border:1px solid #dce3ed;border-radius:7px;padding:14px 22px;min-width:160px;color:#64748b}.metrics b{display:block;font-size:25px;color:#163b63;margin-bottom:5px}form{display:flex;gap:12px;padding:16px;align-items:end;border-bottom:1px solid #d7dde7;flex-wrap:wrap}label{display:block;font-size:11px;font-weight:bold}input,select{display:block;margin-top:5px;width:100%;border:1px solid #bdc7d8;border-radius:5px;padding:7px;background:white;color:#24364b}form input{width:230px}#message{padding:12px 16px;white-space:pre-wrap}#message:empty{display:none}.error{color:#a52727;background:#fff0ef}.success{color:#17603c;background:#edf9f2}.table-wrap{overflow:auto;max-height:65vh}table{border-collapse:separate;border-spacing:0;width:100%;font-size:12px}th{background:#e8eef7;color:#24364b;border-bottom:1px solid #cad4e3;border-right:1px solid #d8e0ea;padding:10px;text-align:left;white-space:nowrap}#shipments>thead th{position:sticky;top:0;z-index:1}td{border-bottom:1px solid #e6ebf2;border-right:1px solid #edf1f6;padding:9px;vertical-align:middle;min-width:90px}tr:hover>td{background:#f8fbff}#shipments>tbody>tr.eta-overdue>td{background:#fff0ef}#shipments>tbody>tr.eta-overdue>td:first-child{box-shadow:inset 3px 0 #b42318}.eta-overdue-label{display:block;color:#a52727;font-weight:bold}td:first-child{min-width:40px}a{color:#165ba7;text-decoration:none;font-weight:bold}a:hover{text-decoration:underline}.expanded>td{padding:14px;background:#f9fbfd}.item-scroll{overflow:auto;max-width:calc(100vw - 100px)}.item-scroll table{min-width:1120px}.expander{padding:2px;width:24px;height:24px}.thumb{width:45px;height:45px;object-fit:contain;cursor:zoom-in}.detail-button{color:#1664c0;font-size:19px;padding:3px 8px}.filled{color:#168052}.dirty{background:#fff4d5!important} .shipment-tools{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;padding:10px 16px}.shipment-tools summary{cursor:pointer;padding:8px}.shipment-tools label{display:flex;gap:6px;align-items:center;padding:3px 8px}.shipment-tools input,.shipment-select{width:auto;margin:0}tfoot td{font-weight:bold;background:#e8eef7}#shipments>tbody>tr.manual-highlight>td{background:#fde2df}#print-receipts{display:none}@media print{
 @page{size:letter portrait;margin:12mm 11mm}
 body:has(#print-receipts:not(:empty)){background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}
 main:has(#print-receipts:not(:empty))>:not(#print-receipts),body>div{display:none!important}
@@ -913,7 +1189,19 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
 #print-receipts .rc-sign{margin-top:26pt;display:grid;grid-template-columns:2fr 1fr 2fr;gap:18pt;break-inside:avoid}
 #print-receipts .rc-sign span{border-top:.75pt solid #617b8b;padding-top:4pt}
 }
-#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}.inventory-wrap{overflow:auto}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
+#shipments>tbody>tr>td.required-blank{background:#fff2cc}footer{padding:13px 16px;color:#667085}.modal{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.38)}[hidden]{display:none!important}.dialog{width:min(1100px,calc(100vw - 32px));max-height:calc(100vh - 44px);overflow:auto;background:white;border:1px solid #c9d4e4;border-radius:8px;box-shadow:0 24px 70px rgba(15,23,42,.24)}.dialog-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;background:#e8eef7;border-bottom:1px solid #cad4e3}.dialog-head strong{font-size:15px}.dialog-body{padding:16px}.dialog-actions{display:flex;justify-content:flex-end;gap:8px;padding:12px 14px;border-top:1px solid #d7dde7}.detail-summary{display:flex;gap:25px;flex-wrap:wrap;margin-bottom:15px}.detail-summary b{display:block;margin-top:4px}#shipments .receive-open,.receive-dialog .receive-post{background:#1764bb;color:white;border:1px solid #155ba8}
+#shipments .receive-open{display:block;font-size:11px;line-height:16px;padding:3px 7px;margin:5px auto 0}
+#shipments .line-tools{margin:auto}
+.receive-dialog{width:min(900px,92vw);max-height:88vh;border:0;border-radius:10px;padding:22px;color:#15304c;box-shadow:0 12px 44px #102a4630}
+.receive-dialog::backdrop{background:#102a4666}
+.receive-dialog h2{font-size:19px;margin:0 0 10px}
+.receive-table{overflow:auto;max-height:49vh}
+.receive-table table{width:100%}
+.receive-table td,.receive-table th{white-space:normal;padding:10px;text-align:left;min-width:90px}
+.receive-dialog .receive-alert{color:#981f17;background:#fff1ef;font-weight:600;padding:10px}
+.receive-actions{display:flex;justify-content:flex-end;gap:10px}
+.receive-dialog .receive-post:disabled{background:#ebeff5;color:#677689;border-color:#dae1eb}
+.inventory-wrap{overflow:auto}#detailBody .inventory-wrap tr.controlled-row>td{background:var(--assignment-color)!important;color:#142d48}#detailBody .inventory-wrap tr.controlled-row>td:last-child{white-space:nowrap}.inventory-wrap input,.inventory-wrap select{min-width:110px}.inventory-wrap input[type=number]{width:95px;min-width:95px}.image-dialog{background:white;padding:15px;border-radius:8px;max-width:94vw}.image-dialog img{display:block;max-width:90vw;max-height:80vh;margin-top:10px}.hint{color:#667085;padding:10px 0}.empty{text-align:center;padding:40px;color:#64748b}@media(max-width:700px){main{margin:8px}header{align-items:flex-start;flex-direction:column}.metrics{gap:6px}.metrics>div{min-width:0;padding:12px;flex:1}h1{font-size:19px}}`;
     }
 
     function client(endpoint, shipmentStatuses, dropdownOptions, itemMemoMaxLength, shipmentFields) {
@@ -1238,7 +1526,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                 const stage = milestone(s,today);
                 const rowClasses = [stage.late ? 'milestone-late' : '', overdue ? 'eta-overdue' : '', markedShipments.has(s.id) ? 'manual-highlight' : ''].join(' ');
                 html += '<tr class="' + rowClasses + '" title="' + escape(stage.late) + '"><td><div class="line-tools"><input class="shipment-select" type="checkbox" aria-label="Select shipment" data-select-shipment="' + escape(s.id) + '"' +
-                    (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></div></td>' + headers.map(c => {
+                    (selectedShipments.has(s.id) ? ' checked' : '') + '><button class="expander" aria-expanded="' + expanded.has(s.id) + '" data-expand="' + s.id + '">' + (expanded.has(s.id) ? '−' : '+') + '</button></div>' + (s.canReceive ? '<button type="button" class="receive-open" data-receive="'+escape(s.id)+'">Receive</button>' : '') + '</td>' + headers.map(c => {
                     if (c.key === 'expectedEtaWeek') {
                         const weeks = [...new Set(etaWeeks.map(eta => eta.week))].join('<br>');
                         return '<td>' + weeks + (overdue ? '<span class="eta-overdue-label">Overdue</span>' : '') + '</td>';
@@ -1284,6 +1572,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                             return cell([value]) + (label ? '<br><span class="eta-weeks">' + escape(label) + '</span>' : '');
                         }).join('<br>') + '</td>';
                     }
+                    if(c.name==='custrecord_conatiner_images')return photoCell(s.cells[c.key],key(s.id,'container'),s.editable);
                     return '<td>' + cell(s.cells[c.key]) + '</td>';
                 }).join('') + '</tr>';
                 if (expanded.has(s.id)) {
@@ -1292,14 +1581,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
                         const draft = edits[key(s.id,l.id)];
                         html += '<tr>' + items.map(c => {
                             if (c.key === 'inventoryButton') return '<td class="' + (draft ? 'dirty' : '') + '"><button class="detail-button ' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'filled' : '') + '" title="View / Edit Inventory Detail" aria-label="View / Edit Inventory Detail" data-detail="' + s.id + ':' + l.id + '">' + '<img class="inventory-icon" alt="Inventory Detail" src="' + ((draft && draft.rows ? draft.rows.length : l.hasDetail) ? 'https://4975346.app.netsuite.com/core/media/media.nl?id=1590208&c=4975346&h=C0QEwtyJH1dHZQpRBa-s5Gkj_tIWUK06KzbGb5i1p9FSz5XH' :'https://4975346.app.netsuite.com/core/media/media.nl?id=1590209&c=4975346&h=SsYozvPlhRMh9HPIZd2PoVZQ777QN8JAT-ebSkdp7NZTcW7R' ) + '">' + '</button></td>';
-                            if (c.name === 'custitem_atlas_item_image') {
-                                const k = key(s.id,l.id), photo = photos.get(k);
-                                return '<td>' + cell(l.cells[c.key]) + '<div class="photo-controls">' +
-                                    (photo ? '<img class="thumb" alt="Temporary preview" data-image="' + escape(photo) + '" src="' + escape(photo) + '">' : '') +
-                                    '<button type="button" data-camera="' + escape(k) + '" title="' + (photo ? 'Retake photo' : 'Camera') + '" aria-label="' + (photo ? 'Retake photo' : 'Camera') + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="4"/></svg></button>' +
-                                    (photo ? '<button data-discard="' + escape(k) + '" title="Remove photo" aria-label="Remove photo">&times;</button>' : '') +
-                                    '</div></td>';
-                            }
+                            if(c.name==='custitem_atlas_item_image')return photoCell(l.cells[c.key],key(s.id,l.id),s.editable);
                             if (c.name === 'custrecord_mi_label_instructions') {
                                 const original = ((l.cells[c.key] || [])[0] || {}).value || '';
                                 const dirty = draft && draft.labelInstructions !== undefined;
@@ -1338,7 +1620,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (!shown.length) html += '<tbody><tr><td class="empty" colspan="' + (headers.length+1) + '">No matching shipments.</td></tr></tbody>';
             const visibleTotal = palletTotal(shown, shipment => shipment.cells.totalPallets);
             html += palletFooter(headers, headers.find(c => c.key === 'totalPallets'), visibleTotal, true);
-            $('shipments').innerHTML = html;
+            $('shipments').innerHTML = html; observePhotos();
             $('shipCount').textContent = shown.length;
             $('lineCount').textContent = shown.reduce((sum,s) => sum+s.lines.length,0);
             $('editCount').textContent = Object.keys(edits).length;
@@ -1359,7 +1641,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (discard) edits = {};
             setBusy(true); message('Loading shipments…');
             try {
-                data = await loadShipments();
+                data = await loadShipments(); photoLists.clear();
                 defaultQcDrafts(); message(''); render();
             } catch(error) {
                 if (statusBeforeChange !== undefined) $('filter-shipment-status').value = statusBeforeChange;
@@ -1372,13 +1654,49 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             if (value && !list.some(v => v.id === value)) html += '<option selected value="' + escape(value) + '">Unavailable (' + escape(value) + ')</option>';
             return html + list.map(v => '<option value="' + escape(v.id) + '"' + (v.id === value ? ' selected' : '') + '>' + escape(v.name) + '</option>').join('');
         }
+        // Keep native inventory status IDs throughout editing, staging and POST.
+        const controlledStatuses = [
+            {id:'1', name:'Full Release', color:'#d4f2d9'},
+            {id:'5', name:'Pending Release', color:'#ffffff'},
+            {id:'6', name:'Deviation Hold', color:'#ffd6d6'},
+            {id:'3', name:'Label Hold', color:'#fff1a8'},
+            {id:'8', name:'Label Released', color:'#d5e9ff'}
+        ];
+        function controlledStatus(id) {
+            return controlledStatuses.find(s => s.id === String(id)) ||
+                active.statuses.find(s => String(s.id) === String(id)) ||
+                {name:id ? 'Status '+id : '—'};
+        }
+        function statusOptions(saved) {
+            const available = controlledStatuses.filter(s => active.statuses.some(n => String(n.id) === s.id));
+            const value = saved === undefined ? '5' : String(saved || '');
+            if (value && !available.some(s => s.id === value) && saved !== undefined) {
+                available.push({id:value, name:controlledStatus(value).name});
+            }
+            const empty = available.some(s => s.id === value) ? '' : '<option value="">Select status</option>';
+            return empty + available.map(s => '<option value="'+escape(s.id)+'"'+
+                (s.id === value ? ' selected' : '')+' style="background-color:'+(s.color || '#fff')+'">'+escape(s.name)+'</option>').join('');
+        }
+        function paintStatus() {
+            const field = $('inv-status');
+            if (field) field.style.backgroundColor = controlledStatus(field.value).color || '#fff';
+        }
+        function assignmentRow(row) {
+            const color = controlledStatus(row.status).color;
+            return color ? '<tr class="controlled-row" style="--assignment-color:'+color+'">' : '<tr>';
+        }
+        function assignmentStatusLabel(id) {
+            const label = controlledStatus(id).name;
+            const native = active.statuses.find(s => String(s.id) === String(id));
+            return native && native.name && native.name !== label ? label + ' (' + native.name + ')' : label;
+        }
         function inventoryCell(column, row) {
             switch(column.name) {
                 case 'internalid': return escape(active.inventory.id);
                 case 'item': return escape(active.item);
                 case 'location': return escape(active.location);
                 case 'inventorynumber': return escape(row.number);
-                case 'status': return escape((active.statuses.find(v => v.id === row.status) || {}).name || row.status);
+                case 'status': return escape(assignmentStatusLabel(row.status));
                 case 'expirationdate': return escape(row.expiry);
                 case 'quantity': return escape(row.quantity);
                 default: return '—';
@@ -1389,20 +1707,29 @@ const required = [
     ['inventorynumber','Number'],
     ['expirationdate','Expiration Date'],
     ['quantity','Quantity'],
-    ['status','Status']
+    ['status','Inv Controlled Status']
 ];
-const columns = active.columns.filter(c => c.name !== 'binnumber');
+const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.name === 'status' ? {...c,label:'Inv Controlled Status'} : c);
             required.forEach(([name,label]) => { if (!columns.some(c => c.name === name)) columns.push({name,label}); });
             const label = (name,fallback) => escape((columns.find(c => c.name === name) || {}).label || fallback);
             const numberField = active.rules.lot || active.rules.serial ? '<label>' + label('inventorynumber','Serial/Lot Number') + '<input id="inv-number"></label>' : '';
             const expiryField = active.rules.lot ? '<label>' + label('expirationdate','Expiry Date') + '<input id="inv-expiry" type="date"></label>' : '';
             const binField = active.rules.bins ? '<label>' + label('binnumber','Bin') + '<select id="inv-bin">' + options(active.bins,'') + '</select></label>' : '';
-            const statusField = active.rules.statuses ? '<label>' + label('status','Status') + '<select id="inv-status">' + options(active.statuses,'') + '</select></label>' : '';
+            const statusField = active.rules.statuses && !active.readOnly ? '<label>' + label('status','Status') + '<select id="inv-status">' + statusOptions() + '</select></label>' : '';
             $('detailBody').innerHTML = '<div class="hint">' + (active.readOnly ? 'Shipment quantities use shipment units. Assignment quantities are shown as stored.' : 'Quantities in ' + escape(active.units.name || 'base units')) + '</div><div class="detail-summary"><div>Item<b>' + escape(active.item) + '</b></div><div>Qty Expected<b>' + active.expected + '</b></div><div>Qty Received<b>' + active.received + '</b></div><div>Maximum Quantity<b>' + active.max + '</b></div><div>Total Qty<b id="total"></b></div></div>' +
                 '<div class="inv-entry">' + numberField + expiryField + statusField + '<label>' + label('quantity','Quantity') + '<input id="inv-qty" type="number" min="0" step="any"></label><button class="primary" id="addRow">Add Row</button></div>' +
-                '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => '<tr>' + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+                '<div class="inventory-wrap"><table><thead><tr>' + columns.map(c => '<th>' + escape(c.label) + '</th>').join('') + '<th></th></tr></thead><tbody>' + active.rows.map((row,i) => assignmentRow(row) + columns.map(c => '<td>' + inventoryCell(c,row) + '</td>').join('') + '<td><button data-edit="' + i + '">Edit</button> <button data-remove="' + i + '">Remove</button></td></tr>').join('') + '</tbody></table></div><div class="hint">Total Qty must not exceed Qty Expected − Qty Received. OK stages changes; Submit saves the shipment.</div><div id="detailError" class="error" role="alert"></div>';
+            if (active.readOnly) {
+                $('detailBody').querySelector('.inv-entry').remove();
+                $('detailBody').querySelectorAll('.inventory-wrap tr').forEach(tr=>tr.lastElementChild.remove());
+                $('detailBody').querySelector('.inventory-wrap + .hint').textContent='Inventory assignments are read-only.';
+            }
             $('detailBody').querySelectorAll('button,input,select').forEach(control => control.disabled = active.readOnly);
             $('ok').disabled = active.readOnly;
+            if ($('inv-status')) {
+                $('inv-status').onchange = paintStatus;
+                paintStatus();
+            }
             active.editIndex = null;
             updateTotal();
         }
@@ -1449,7 +1776,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         function closeDetail() { $('modal').hidden = true; active = null; }
         function stageDetail() {
             if (active.editIndex !== null && !addInventoryRow()) return;
-            if (['inv-number','inv-expiry','inv-status','inv-qty'].some(id => $(id) && $(id).value)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
+            if (['inv-number','inv-expiry','inv-qty'].some(id => $(id) && $(id).value) || ($('inv-status') && $('inv-status').value && $('inv-status').value !== '5')) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
             let total = 0; const serials = new Set();
             for (const row of active.rows) {
                 const q = Number(row.quantity);
@@ -1491,7 +1818,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
                     lines.forEach(l => delete edits[key(shipmentId,l.lineId)]);
                     saved++;
                 }
-                data = await loadShipments();
+                data = await loadShipments(); photoLists.clear();
                 defaultQcDrafts();
                 message('Changes saved for ' + saved + ' shipment(s).');
             } catch(error) { message((saved ? saved + ' shipment(s) saved. ' : '') + error.message + ' Remaining drafts are retained. Refresh the page if the record changed.',true); }
@@ -1612,73 +1939,302 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             });
             render();
         };
-        const photos = new Map();
-        const picker = document.createElement('input');
-        picker.type = 'file';
-        picker.accept = 'image/*';
-        picker.setAttribute('capture','environment');
-        picker.hidden = true;
-        const camera = document.createElement('dialog');
-        camera.id = 'cameraDialog';
-        camera.innerHTML = '<strong>Temporary item photo</strong><p>Preview only. Nothing will be uploaded.</p>' +
-            '<video autoplay muted playsinline></video><p role="status"></p><button disabled>Capture</button> <button>Choose photo</button> <button>Cancel</button>';
-        document.body.append(picker,camera);
-        const video = camera.querySelector('video');
-        const [capture,choose,cancel] = camera.querySelectorAll('button');
-        const notice = camera.querySelector('[role=status]');
-        let photoKey, generation = 0;
-        function stopVideo() {
-            generation++;
-            if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
-            video.srcObject = null;
-            capture.disabled = true;
+        const camera=document.createElement('dialog');
+        camera.id='cameraDialog';
+        camera.innerHTML='<div class="pic-head"><strong></strong><button type="button" aria-label="Close photos">×</button></div>'+
+            '<video autoplay muted playsinline hidden></video><div class="pic-tools"><button type="button" id="takePhoto">Start camera</button><button type="button" id="pickPhoto">Choose photos</button></div>'+
+            '<input type="file" accept="image/*" multiple hidden><p role="status"></p><div class="pic-grid"></div>'+
+            '<div class="pic-tools"><button type="button" id="attachPhotos" disabled>Save photos</button><button type="button" id="donePhotos">Done</button></div>';
+        document.body.append(camera);
+        const picker=camera.querySelector('input'), video=camera.querySelector('video'), notice=camera.querySelector('[role=status]'),grid=camera.querySelector('.pic-grid');
+        const take=$('takePhoto'),choose=$('pickPhoto'),attach=$('attachPhotos'),done=$('donePhotos');
+        let ctx=null,working=false;
+        // Fetch only visible image cells, using the same scoped reads as the gallery.
+        const photoLists=new Map(),photoSources=new Map(),photoQueue=[];
+        let activePhotos=0;
+        function schedulePhoto(job){
+            return new Promise((resolve,reject)=>{
+                photoQueue.push(()=>{activePhotos++;Promise.resolve().then(job).then(resolve,reject).finally(()=>{
+                    activePhotos--;if(photoQueue.length)photoQueue.shift()();
+                });});
+                if(activePhotos<4)photoQueue.shift()();
+            });
         }
-        function discard(k) {
-            if (photos.has(k)) URL.revokeObjectURL(photos.get(k));
-            photos.delete(k);
-        }
-        function preview(k,file) {
-            if (!file || !file.type.startsWith('image/')) return;
-            const href = URL.createObjectURL(file);
-            const img = new Image();
-            img.onload = () => { discard(k); photos.set(k,href); render(); };
-            img.onerror = () => { URL.revokeObjectURL(href); message('Cannot preview that photo. Try a JPEG or PNG.'); };
-            img.src = href;
-        }
-        picker.onchange = () => { preview(photoKey,picker.files[0]); picker.value = ''; };
-        camera.onclose = stopVideo;
-        window.addEventListener('pagehide', () => { if (camera.open) camera.close(); stopVideo(); });
-        cancel.onclick = () => camera.close();
-        choose.onclick = () => { camera.close(); picker.click(); };
-        video.onloadedmetadata = () => { capture.disabled = !video.videoWidth; };
-        capture.onclick = () => {
-            if (!video.videoWidth) return;
-            const canvas = document.createElement('canvas'), k = photoKey;
-            canvas.width = video.videoWidth;
-            canvas.height = video.videoHeight;
-            canvas.getContext('2d').drawImage(video,0,0);
-            canvas.toBlob(file => preview(k,file),'image/jpeg',0.9);
-            camera.close();
-        };
-        async function openCamera(k) {
-            photoKey = k;
-            const current = ++generation;
-            notice.textContent = 'Waiting for camera access…';
-            camera.showModal();
-            try {
-                const stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
-                if (!camera.open || generation !== current) { stream.getTracks().forEach(t => t.stop()); return; }
-                video.srcObject = stream;
-                notice.textContent = '';
-            } catch (_) {
-                if (current === generation) notice.textContent = 'Camera unavailable. Choose a photo or allow camera access.';
+        function storedPhoto(params,fileId){
+            const cacheKey=params.shipmentId+':'+params.lineId+':'+fileId;
+            if(!photoSources.has(cacheKey)){
+                const src=request('photoRead',{...params,fileId}).then(jpeg=>'data:image/jpeg;base64,'+jpeg)
+                    .catch(e=>{photoSources.delete(cacheKey);throw e;});
+                photoSources.set(cacheKey,src);
+                if(photoSources.size>60)photoSources.delete(photoSources.keys().next().value);
             }
+            return photoSources.get(cacheKey);
+        }
+        function photoCell(values,k,editable){
+            return '<td class="mi-photo-cell">'+cell(values)+'<div class="mi-uploaded" data-saved-key="'+escape(k)+'"></div>'+photoButton(k,editable)+'</td>';
+        }
+        const previewObserver=new IntersectionObserver(entries=>{
+            for(const {target, isIntersecting} of entries){
+                if(!isIntersecting)continue;
+                previewObserver.unobserve(target);
+                if(target.dataset.savedKey)paintPhotos(target);
+                else schedulePhoto(async()=>{
+                    if(!target.isConnected)return;
+                    const [shipmentId,line]=target.dataset.photoKey.split(':');
+                    const src=await storedPhoto({shipmentId,lineId:line==='container'?'':line},target.dataset.fileId);
+                    if(!target.isConnected)return;
+                    const img=new Image();img.alt=target.title;img.src=src;
+                    target.replaceChildren(img);
+                    target.onclick=()=>{
+                        $('largeImage').src=src;$('imageModal').hidden=false;$('closeImage').focus();
+                    };
+                }).catch(()=>{target.textContent='—';target.title='Photo unavailable';});
+            }
+        },{rootMargin:'150px 300px'});
+        async function paintPhotos(slot){
+            const k=slot.dataset.savedKey,[shipmentId,line]=k.split(':');
+            const params={shipmentId,lineId:line==='container'?'':line};
+            const version=slot.version=(slot.version||0)+1;
+            try{
+                if(!photoLists.has(k)){
+                    const query=schedulePhoto(()=>slot.isConnected?request('photoList',params):null);
+                    photoLists.set(k,query);
+                    query.then(ids=>{if(!ids&&photoLists.get(k)===query)photoLists.delete(k);},()=>photoLists.delete(k));
+                }
+                const ids=await photoLists.get(k);
+                if(!slot.isConnected||slot.version!==version)return;
+                if(!ids){previewObserver.observe(slot);return;}
+                slot.replaceChildren();
+                slot.parentElement.querySelectorAll('.hint').forEach(h=>h.hidden=ids.length>0);
+                const cameraBtn=slot.parentElement.querySelector('[data-camera]');
+                cameraBtn.querySelector('.mi-photo-count')?.remove();
+                if(!ids.length)return;
+                const count=document.createElement('span');
+                count.className='mi-photo-count';count.textContent=String(ids.length);
+                cameraBtn.append(count);cameraBtn.title='Open gallery ('+ids.length+')';
+                for(const fileId of ids.slice().reverse()){
+                    const b=document.createElement('button');
+                    b.type='button';b.dataset.fileId=fileId;b.dataset.photoKey=k;
+                    b.title=(line==='container'?'Container':'Item')+' photo '+fileId;
+                    b.setAttribute('aria-label',b.title);b.textContent='…';
+                    slot.append(b);previewObserver.observe(b);
+                }
+            }catch(e){if(slot.isConnected&&slot.version===version)slot.textContent='Photos unavailable';}
+        }
+        function observePhotos(){
+            previewObserver.disconnect();
+            $('shipments').querySelectorAll('[data-saved-key]').forEach(e=>previewObserver.observe(e));
+        }
+        function refreshPhotos(session,ids){
+            const k=key(session.params.shipmentId,session.params.lineId||'container');
+            if(ids)photoLists.set(k,Promise.resolve(ids));else photoLists.delete(k);
+            for(const slot of $('shipments').querySelectorAll('[data-saved-key]')){
+                if(slot.dataset.savedKey===k)paintPhotos(slot);
+            }
+        }
+        function photoButton(k,editable) {
+            return '<div class="photo-controls"><button type="button" data-camera="'+escape(k)+'" title="Photos" aria-label="'+(k.endsWith(':container')?'Container':'Item')+' photos" data-can-add="'+(editable?'1':'0')+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h5l2-3h4l2 3h5v15H3z"/><circle cx="12" cy="13" r="4"/></svg></button></div>';
+        }
+        function stopCamera(){ if(video.srcObject)video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=true;take.textContent='Start camera'; }
+        function lock(v){
+            working=v;
+            take.disabled=choose.disabled=done.disabled=camera.querySelector('button').disabled=v;
+            grid.querySelectorAll('button').forEach(b=>b.disabled=v);
+            attach.disabled=v||!ctx.pending.length;
+            attach.textContent='Save photos'+(ctx.pending.length?' ('+ctx.pending.length+')':'');
+        }
+        function savedControls(tile,fileId){
+            if(choose.hidden)return;
+            const remove=document.createElement('button'),replace=document.createElement('button');
+            remove.type=replace.type='button';
+            remove.textContent='Remove';replace.textContent='Replace';
+            remove.onclick=async()=>{
+                if(working||!confirm('Remove this photo from the shipment? The original file will stay in the File Cabinet.'))return;
+                lock(true);
+                try{
+                    await request('removePhoto',{}, {...ctx.params,fileId});
+                    refreshPhotos(ctx);tile.remove();notice.textContent='Photo removed from this shipment.';
+                }catch(e){notice.textContent=e.message;}
+                finally{lock(false);}
+            };
+            replace.onclick=()=>{
+                if(working)return;
+                const input=document.createElement('input'),session=ctx;
+                input.type='file';input.accept='image/*';
+                input.onchange=async()=>{
+                    if(ctx!==session||working||!input.files.length)return;
+                    lock(true);
+                    try{
+                        await stageFile(input.files[0],{tile,fileId});
+                        tile.hidden=true;
+                        notice.textContent='Review the replacement, then save photos.';
+                    }catch(e){notice.textContent=e.message;}
+                    finally{lock(false);}
+                };
+                input.click();
+            };
+            tile.append(replace,remove);
+        }
+        function card(src,label,entry,fileId){
+            const tile=document.createElement('div'),img=new Image(),cap=document.createElement('span');
+            img.src=src;img.alt=label;img.onclick=()=>img.classList.toggle('zoom');
+            cap.textContent=label;tile.append(img,cap);
+            if(entry){
+                const remove=document.createElement('button');remove.type='button';remove.textContent='Remove';
+                remove.onclick=()=>{if(!working){if(entry.old)entry.old.tile.hidden=false;ctx.pending=ctx.pending.filter(x=>x!==entry);tile.remove();lock(false);}};
+                tile.append(remove);entry.tile=tile;
+                if(entry.old)remove.textContent='Cancel replacement';
+            }else savedControls(tile,fileId);
+            grid.prepend(tile);
+        }
+        function closePhotos(e){
+            if(e)e.preventDefault();
+            if(working||ctx.pending.length&&!confirm('Discard unsaved photos?'))return;
+            stopCamera();camera.close();ctx=null;grid.replaceChildren();
+        }
+        done.onclick=camera.querySelector('button').onclick=camera.oncancel=closePhotos;
+        window.addEventListener('pagehide',stopCamera);
+        async function openCamera(k,canAdd){
+            const [shipmentId,line]=k.split(':'),lineId=line==='container'?'':line;
+            const s=data.shipments.find(x=>String(x.id)===shipmentId);
+            const session=ctx={params:{shipmentId,lineId},pending:[]};
+            camera.querySelector('strong').textContent=(lineId?'Item line '+lineId:'Container')+' photos · '+shipmentId;
+            choose.hidden=take.hidden=attach.hidden=!canAdd||!s||!s.editable;
+            grid.replaceChildren();notice.textContent='Loading photos…';lock(false);camera.showModal();
+            try{
+                const ids=await request('photoList',session.params);
+                if(ctx!==session)return;
+                refreshPhotos(session,ids);
+                notice.textContent=ids.length?ids.length+' in gallery':'No photos saved yet.';
+                for(const fileId of ids){
+                    if(ctx!==session)return;
+                    try{
+                        const src=await storedPhoto(session.params,fileId);
+                        if(ctx===session)card(src,'Saved',null,fileId);
+                    }catch(e){
+                        if(ctx===session){
+                            const tile=document.createElement('div');tile.textContent='Photo unavailable';
+                            savedControls(tile,fileId);grid.append(tile);
+                        }
+                    }
+                }
+            }catch(e){if(ctx===session)notice.textContent='Could not load photos. '+e.message;}
+        }
+        function stagePhoto(image,width,height,old){
+            const canvas=document.createElement('canvas'),scale=Math.min(1,1600/Math.max(width,height));
+            canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+            const g=canvas.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,canvas.width,canvas.height);g.drawImage(image,0,0,canvas.width,canvas.height);
+            let src=canvas.toDataURL('image/jpeg',0.84);
+            if(src.length>1500000)src=canvas.toDataURL('image/jpeg',0.58);
+            if(src.length>1500000)throw Error('Photo too large. Choose a smaller image.');
+            const token=Array.from(window.crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+            const entry={token,old,jpeg:src.split(',')[1]};
+            ctx.pending.push(entry);card(src,old?'Replacement':'Ready',entry);notice.textContent='Review your photos, then save them.';
+        }
+        take.onclick=async()=>{
+            const current=ctx;
+            try{
+                if(video.srcObject){if(video.videoWidth)stagePhoto(video,video.videoWidth,video.videoHeight);lock(false);return;}
+                const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'}},audio:false});
+                if(ctx!==current){stream.getTracks().forEach(t=>t.stop());return;}
+                video.srcObject=stream;video.hidden=false;take.textContent='Capture';notice.textContent='Capture as many photos as needed.';
+            }catch(e){notice.textContent='Camera unavailable. Choose photos or allow camera access.';}
+        };
+        choose.onclick=()=>picker.click();
+        async function stageFile(f,old){
+            if(!f.type.startsWith('image/')||f.type==='image/svg+xml')throw Error('Choose a photo.');
+            const src=URL.createObjectURL(f);
+            try{
+                const img=new Image();img.src=src;await img.decode();stagePhoto(img,img.naturalWidth,img.naturalHeight,old);
+            }finally{URL.revokeObjectURL(src);}
+        }
+        picker.onchange=async()=>{
+            const files=Array.from(picker.files);picker.value='';lock(true);let failed=0;
+            for(const f of files){try{await stageFile(f);}catch(_){failed++;}}
+            if(failed)notice.textContent=failed+' image(s) could not be read. Try a JPEG or PNG.';
+            lock(false);
+        };
+        attach.onclick=async()=>{
+            stopCamera();lock(true);let count=0;const total=ctx.pending.length;
+            try{
+                while(ctx.pending.length){
+                    const entry=ctx.pending[0];notice.textContent='Saving '+(count+1)+' of '+total+'…';
+                    const result=await request('attachPhoto',{}, {...ctx.params,replaceId:entry.old?.fileId,token:entry.token,jpeg:entry.jpeg});
+                    photoSources.set(ctx.params.shipmentId+':'+ctx.params.lineId+':'+result.fileId,Promise.resolve(entry.tile.querySelector('img').src));
+                    ctx.pending.shift();count++;
+                    if(entry.old)entry.old.tile.remove();
+                    entry.tile.querySelector('span').textContent='Saved';
+                    entry.tile.querySelector('button').remove();
+                    savedControls(entry.tile,result.fileId);
+                }
+                notice.textContent=count+' saved in the shipment gallery.';
+            }catch(e){notice.textContent=count+' saved. '+e.message;}
+            finally{if(count)refreshPhotos(ctx);lock(false);}
+        };
+        async function reviewReceipt(shipmentId) {
+            if(Object.values(edits).some(x=>String(x.shipmentId)===shipmentId)){
+                message('Submit pending changes for this shipment before receiving.',true);
+                return;
+            }
+            const dialog=document.createElement('dialog');
+            dialog.className='receive-dialog';
+            dialog.setAttribute('aria-label','Receive shipment');
+            document.body.appendChild(dialog);
+            let posting=false;
+            dialog.oncancel=e=>{if(posting)e.preventDefault();};
+            dialog.onclose=()=>dialog.remove();
+            dialog.innerHTML='<h2>Receive shipment</h2><p>Checking saved inventory details…</p>';
+            dialog.showModal();
+            setBusy(true);
+            try{
+                const {plan,token}=await request('previewReceipt',{}, {shipmentId});
+                if(!dialog.open)return;
+                const rows=plan.lines.map(row=>{
+                    const lots=row.lots.map(a=>{
+                        const status=controlledStatuses.find(x=>x.id===a.status);
+                        return escape([a.lot,a.qty+' base units',status?.name || (a.status?'Status '+a.status:''),a.expiry].filter(Boolean).join(' · '));
+                    }).join('<br>');
+                    return '<tr><td>'+escape(row.item)+'<br>'+escape(row.po)+'</td><td>'+escape(row.location)+
+                        '</td><td>'+escape(row.remaining+' '+row.unit)+'</td><td>'+(lots||'—')+'</td><td class="'+(row.problem?'receive-alert':'')+'">'+
+                        escape(row.problem||(row.remaining?'Ready':'Complete'))+'</td></tr>';
+                }).join('');
+                dialog.innerHTML='<h2>Receive '+escape(plan.shipment)+'</h2><p>Container '+escape(plan.container||'—')+' &nbsp; · &nbsp; Receipt date '+escape(plan.date)+'</p>'+
+                    '<div class="receive-table"><table><thead><tr><th>Item / PO</th><th>Location</th><th>Remaining</th><th>Inventory assignments</th><th>Check</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
+                    (plan.ready?'<p>Confirming will receive all remaining quantities and update inventory immediately.</p>':
+                    '<p class="receive-alert">'+(plan.lines.some(x=>x.problem)?'Review the flagged locations, assignments and inventory statuses before receiving. Partial receipts are disabled.':'No quantity remains to receive.')+'</p>')+
+                    '<div class="receive-actions"><button type="button">Cancel</button><button type="button" class="receive-post" '+(plan.ready?'':'disabled')+'>Confirm Receive</button></div>';
+                const [cancel,confirmButton]=dialog.querySelectorAll('button');
+                cancel.onclick=()=>dialog.close();
+                confirmButton.onclick=async()=>{
+                    if(posting||!plan.ready)return;
+                    posting=true;
+                    cancel.disabled=confirmButton.disabled=true;
+                    confirmButton.textContent='Receiving…';
+                    setBusy(true);
+                    try{
+                        const result=await request('confirmReceipt',{}, {shipmentId,token});
+                        const note=plan.shipment+' · '+(result.receipts.length?'Item receipt '+result.receipts.join(', '):
+                            'Receiving submitted (reference '+result.reference+'). Check Related Transactions for the receipt before taking further action.');
+                        setBusy(false);
+                        await load(false);
+                        message(note+($('message').className==='error'?' Refresh failed. Reload the list.':''),false);
+                        dialog.close();
+                    }catch(e){
+                        dialog.innerHTML='<h2>Check receipt status</h2><p>'+escape(e.message)+'</p><p>Check Related Transactions before trying again.</p><button>Close</button>';
+                        dialog.querySelector('button').onclick=()=>dialog.close();
+                    }finally{posting=false;setBusy(false);}
+                };
+            }catch(e){
+                dialog.close();
+                message(e.message,true);
+            }finally{setBusy(false);}
         }
         $('shipments').onclick = event => {
             const button = event.target.closest('button');
             if (button && !busy) {
-                if (button.dataset.camera) openCamera(button.dataset.camera);
-                if (button.dataset.discard) { discard(button.dataset.discard); render(); }
+                if(button.dataset.receive){reviewReceipt(button.dataset.receive);return;}
+                if (button.dataset.camera) openCamera(button.dataset.camera,button.dataset.canAdd==='1');
+
                 if (button.dataset.expand) { const id = button.dataset.expand; expanded.has(id) ? expanded.delete(id) : expanded.add(id); render(); }
                 if (button.dataset.detail) { const ids = button.dataset.detail.split(':'); openDetail(ids[0],ids[1]); }
             }
@@ -1690,6 +2246,10 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
             if (event.target.dataset.edit !== undefined) {
                 active.editIndex = Number(event.target.dataset.edit); const row = active.rows[active.editIndex];
                 [['inv-number','number'],['inv-expiry','expiry'],['inv-status','status'],['inv-qty','quantity']].forEach(([id,field]) => { if ($(id)) $(id).value = row[field]; });
+                if ($('inv-status')) {
+                    $('inv-status').innerHTML = statusOptions(row.status || '');
+                    paintStatus();
+                }
                 $('addRow').textContent = 'Update Row';
             }
         };
@@ -1698,7 +2258,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber');
         document.onkeydown = event => {
             if (event.key === 'Escape') { if (!$('imageModal').hidden) $('imageModal').hidden = true; else if (!$('modal').hidden) closeDetail(); }
         };
-        window.onbeforeunload = event => { if (Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
+        window.onbeforeunload = event => { if (working || ctx?.pending.length || Object.keys(edits).length) { event.preventDefault(); event.returnValue = ''; } };
         load(false);
     }
 
