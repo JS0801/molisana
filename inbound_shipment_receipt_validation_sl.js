@@ -1684,7 +1684,8 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             {id:'5', name:'Pending Release', color:'#ffffff'},
             {id:'6', name:'Deviation Hold', color:'#ffd6d6'},
             {id:'3', name:'Label Hold', color:'#fff1a8'},
-            {id:'8', name:'Label Released', color:'#d5e9ff'}
+            {id:'8', name:'Label Released', color:'#d5e9ff'},
+            {id:'4', name:'Damage', color:'#ffdbb0'}
         ];
         function controlledStatus(id) {
             return controlledStatuses.find(s => s.id === String(id)) ||
