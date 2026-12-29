@@ -963,9 +963,12 @@ const identity = row => JSON.stringify([
                 r.setCurrentSublistValue({sublistId,fieldId:'receiveitem',value:row.qty>0});
                 if(row.qty){
                     r.setCurrentSublistValue({sublistId,fieldId:'quantitytobereceived',value:row.qty});
-                    applyReceiptStatuses(r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'}),row.lots);
+                    const detail=r.getCurrentSublistSubrecord({sublistId,fieldId:'inventorydetail'});
+                    const current={...row,lots:assignments()};
+                    reconcileSplits(current,saved.get(row.key),detail);
+                    applyReceiptStatuses(detail,row.lots);
                     if(JSON.stringify(assignments())!==JSON.stringify(row.lots))
-                        throw Error('Inventory detail changed for '+row.item+'. Review before receiving.');
+                        throw Error('Inventory detail changed for '+row.item+'. Check quantities and status IDs '+JSON.stringify(assignments().map(a=>[a.qty,a.status,a.expiry,a.bin,a.lot===row.lots[0].lot])));
                 }
                 r.commitLine({sublistId});
             }
