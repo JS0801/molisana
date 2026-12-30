@@ -308,6 +308,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.some(c => join(c) === 'inboundshipmentitem' && c.name === LABEL_INSTRUCTIONS_FIELD)) {
             columns.push(search.createColumn({name:LABEL_INSTRUCTIONS_FIELD,join:'inboundShipmentItem',label:'Label Instructions'}));
         }
+        const productStatus = search.createColumn({name:'custitem_molisana_status',join:'item'});
         const purchaseMemo = columns.find(c => join(c) === 'item' && c.name === PURCHASE_MEMO_FIELD) ||
             search.createColumn({name:PURCHASE_MEMO_FIELD,join:'item'});
         const baseId = columns.find(c => !join(c) && c.name === 'internalid');
@@ -317,7 +318,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.includes(lineColumn)) columns.push(lineColumn);
         const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
-        saved.columns = columns.concat([locationColumn, unitColumn, purchaseMemo].filter(c => !columns.includes(c)));
+        saved.columns = columns.concat([locationColumn, unitColumn, purchaseMemo, productStatus].filter(c => !columns.includes(c)));
         const shipmentStatus = filters.shipmentStatus === undefined ? 'inTransit' : text(filters.shipmentStatus);
         if (shipmentStatus && !SHIPMENT_STATUSES.some(status => status.id === shipmentStatus)) {
             throw Error('Invalid INBSHIP Status.');
@@ -373,8 +374,9 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 line.openIssueOriginal = text(issueColumn ? result.getValue(issueColumn) : '');
                 line.qcOriginal = text(qcColumn ? result.getValue(qcColumn) : '');
                 const issue = text(issueColumn ? result.getText(issueColumn) || result.getValue(issueColumn) : '').trim();
-                line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue) : '';
+                line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue, result.getValue(productStatus)) : '';
                 line.qcEnabled = !!qcColumn;
+                line.qcFromIssue = issue.toLowerCase()==='label';
                 const inventoryKey = shipmentId + ':' + lineId;
                 if (!inventoryStates.has(inventoryKey)) inventoryStates.set(inventoryKey, {expected:number(get('quantityexpected')), received:number(get('quantityreceived')),
                     locationId:text(result.getValue(locationColumn)), location:text(result.getText(locationColumn) || ''),
@@ -462,8 +464,13 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         });
     }
 
-    function qcDefault(existing, issue) {
-        return text(existing) || (text(issue).trim().toLowerCase() === 'label' ? '2' : '');
+    function qcDefault(existing, issue, productStatus) {
+        if (text(existing)) return text(existing);
+        if (text(issue).trim().toLowerCase() === 'label') return '2';
+        const id = Number(productStatus);
+        if ([5,6].includes(id)) return '2';
+        if ([2,3,4,15].includes(id)) return '7';
+        return [1,7,8,9,10,11,12,13].includes(id) ? '6' : '';
     }
 
     // Prepare popup data once, from the main search, before returning the page data.
@@ -881,12 +888,54 @@ const identity = row => JSON.stringify([
         row.lots=keep;
     }
 
+    function routeReceipt(row,cache){
+        const loc=row.ids[2],item=row.ids[0];
+        const warehouse=row.location.split(':').pop().trim();
+        if(!['18 Wheels Dry','18 Wheels Cold','Signet W61','Signet Complex'].includes(warehouse))
+            return 'No bin rule for '+row.location;
+        if(!cache[loc]){
+            const bins=options('bin',[['location','anyof',loc],'AND',['inactive','is','F']],'binnumber');
+            cache[loc]={bins,preferred:{}};
+        }
+        const {bins,preferred}=cache[loc];
+        for(const a of row.lots){
+            const native={'1':'1','3':'8','4':'4','5':'5','6':'6','7':'7','8':'1'}[a.status];
+            if(!native)return 'Unsupported inventory status for '+a.lot;
+            let bin;
+            if(warehouse==='Signet Complex' && native==='1'){
+                if(!preferred[item]){
+                    const hit=search.create({type:'item',filters:[['internalid','anyof',item]],columns:['internalid']}).run().getRange({start:0,end:1})[0];
+                    if(!hit)return 'Item unavailable for bin lookup';
+                    const rec=record.load({type:hit.recordType,id:item,isDynamic:false});
+                    const sublistId='binnumber',ids=new Set();
+                    for(let line=0;line<rec.getLineCount({sublistId});line++){
+                        const get=fieldId=>rec.getSublistValue({sublistId,line,fieldId});
+                        if(yes(get('preferredbin')))ids.add(text(get('binnumber')));
+                    }
+                    const matches=bins.filter(b=>ids.has(b.id));
+                    if(matches.length!==1)return 'Check preferred bin for '+row.item+' at Signet Complex';
+                    preferred[item]=matches[0];
+                }
+                bin=preferred[item];
+            }else{
+                const name=warehouse.startsWith('18 Wheels')?warehouse:native==='1'?'61-Signet':'Ambient Deviation';
+                const matches=bins.filter(b=>b.name===name);
+                if(matches.length!==1)return 'Check bin '+name+' at '+warehouse;
+                bin=matches[0];
+            }
+            a.status=native; a.bin=bin.id;
+        }
+        return '';
+    }
+
     function applyReceiptStatuses(d,lots){
         const sublistId='inventoryassignment';
         lots.forEach((a,line)=>{
             const current=()=>text(d.getSublistValue({sublistId,line,fieldId:'inventorystatus'}));
-            if(current()===a.status)return;
+            const bin=()=>text(d.getSublistValue({sublistId,line,fieldId:'binnumber'}));
+            if(current()===a.status && bin()===a.bin)return;
             d.selectLine({sublistId,line});
+            if(bin()!==a.bin)d.setCurrentSublistValue({sublistId,fieldId:'binnumber',value:Number(a.bin)});
             d.setCurrentSublistValue({sublistId,fieldId:'inventorystatus',value:Number(a.status)});
             d.commitLine({sublistId});
             if(current()!==a.status)throw Error('Unable to apply the shipment status for '+a.lot);
@@ -894,7 +943,7 @@ const identity = row => JSON.stringify([
     }
 
     function prepareReceipt(id) {
-        const saved=savedReceiptLines(id);
+        const saved=savedReceiptLines(id), routing={};
         const scope=search.load({id:runtime.getCurrentScript().getParameter({name:PARAM})});
         scope.filters=scope.filters.filter(c=>c.join||c.name!=='status').concat([
             search.createFilter({name:'internalid',operator:search.Operator.ANYOF,values:id}),
@@ -951,7 +1000,12 @@ const identity = row => JSON.stringify([
             if(remaining>0 && !row.location)row.problem='Missing receiving location';
             if(remaining>0 && !row.problem){
                 row.problem=alignReceiptLots(row,saved.get(key));
-                if(!row.problem)row.qty=remaining;
+                if(!row.problem){
+                    row.originalLots=row.lots.map(a=>({...a}));
+                    row.problem=routeReceipt(row,routing);
+                    row.binNames=row.lots.map(a=>routing[row.ids[2]]?.bins.find(b=>b.id===a.bin)?.name||'');
+                    if(!row.problem)row.qty=remaining;
+                }
             }
         }
         plan.ready=lines.some(x=>x.qty>0)&&!lines.some(x=>x.problem);
@@ -1021,8 +1075,8 @@ const identity = row => JSON.stringify([
         if(store.get({key:lock})||store.get({key})!==p.token)throw Error('Check the shipment for an existing receipt.');
         const fresh=savedReceiptLines(id);
         for(const row of plan.lines.filter(x=>x.qty)){
-            const copy={...row,lots:row.lots.map(a=>({...a}))};
-            if(alignReceiptLots(copy,fresh.get(row.key))||JSON.stringify(copy.lots)!==JSON.stringify(row.lots))
+            const copy={...row,lots:row.originalLots.map(a=>({...a}))};
+            if(alignReceiptLots(copy,fresh.get(row.key))||JSON.stringify(copy.lots)!==JSON.stringify(row.originalLots))
                 throw Error('Shipment status or receiving location changed. Review again.');
         }
         verifyReceipt();
@@ -1387,11 +1441,28 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
             });
             list.hidden = false; $('filter-'+name).setAttribute('aria-expanded','true');
         }
+        function qcInventory(qc) {
+            return ({'6':'5','7':'5','2':'3','4':'1','5':'6'})[qc] || '';
+        }
+        function applyQc(l,draft,value) {
+            l.qcInitial=value;
+            if(value===l.qcOriginal){delete draft.qcStatus; delete draft.qcOriginal;}
+            else {draft.qcStatus=value; draft.qcOriginal=l.qcOriginal;}
+            const status=qcInventory(value);
+            if(!status || !l.detail.rules.statuses)return;
+            const original=l.detail.inventory.rows;
+            const rows=(draft.rows || original).map(r=>['4','8'].includes(String(r.status))?r:{...r,status});
+            if(JSON.stringify(rows)===JSON.stringify(original)){delete draft.rows;delete draft.snapshot;}
+            else {draft.rows=rows;draft.snapshot=l.detail.snapshot;}
+        }
         function defaultQcDrafts() {
             data.shipments.forEach(s => s.lines.forEach(l => {
-                if (s.editable && l.qcEnabled && l.qcInitial !== l.qcOriginal) {
+                if (s.editable && l.qcEnabled && l.qcInitial !== l.qcOriginal && l.qcFromIssue) {
                     const k = key(s.id,l.id);
-                    if (!edits[k]) edits[k] = {shipmentId:s.id,lineId:l.id,itemId:l.itemId,poId:l.poId,inventoryId:l.detail.inventory.id,qcStatus:l.qcInitial,qcOriginal:l.qcOriginal};
+                    if (!edits[k]) {
+                        edits[k]={shipmentId:s.id,lineId:l.id,itemId:l.itemId,poId:l.poId,inventoryId:l.detail.inventory.id};
+                        applyQc(l,edits[k],l.qcInitial);
+                    }
                 }
             }));
         }
@@ -1721,7 +1792,7 @@ main:has(#print-receipts:not(:empty)){border:0;margin:0;overflow:visible;border-
         }
         function statusOptions(saved) {
             const available = controlledStatuses.filter(s => active.statuses.some(n => String(n.id) === s.id));
-            const value = saved === undefined ? '5' : String(saved || '');
+            const value = saved === undefined ? active.defaultStatus : String(saved || '');
             if (value && !available.some(s => s.id === value) && saved !== undefined) {
                 available.push({id:value, name:controlledStatus(value).name});
             }
@@ -1822,13 +1893,13 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
             if (!line || !line.detail) { message('Inventory detail is not available. Refresh the page.',true); return; }
             const stored = line.detail;
             const draft = edits[key(shipmentId,lineId)];
-            active = Object.assign({}, stored, {readOnly:!shipment.editable,rows:JSON.parse(JSON.stringify(draft && draft.rows ? draft.rows : stored.inventory.rows))});
+            active = Object.assign({}, stored, {defaultStatus:qcInventory(line.qcInitial)||'5',readOnly:!shipment.editable,rows:JSON.parse(JSON.stringify(draft && draft.rows ? draft.rows : stored.inventory.rows))});
             showDetail(); $('modal').hidden = false; $('close').focus();
         }
         function closeDetail() { $('modal').hidden = true; active = null; }
         function stageDetail() {
             if (active.editIndex !== null && !addInventoryRow()) return;
-            if (['inv-number','inv-expiry','inv-qty'].some(id => $(id) && $(id).value) || ($('inv-status') && $('inv-status').value && $('inv-status').value !== '5')) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
+            if (['inv-number','inv-expiry','inv-qty'].some(id => $(id) && $(id).value) || ($('inv-status') && $('inv-status').value && $('inv-status').value !== active.defaultStatus)) { $('detailError').textContent = 'Click Add Row / Update Row before OK, or clear the entry fields.'; return; }
             let total = 0; const serials = new Set();
             for (const row of active.rows) {
                 const q = Number(row.quantity);
@@ -1860,6 +1931,13 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
                 for (const [shipmentId,lines] of Object.entries(groups)) {
                     const header = lines.find(l => l.lineId === 'header');
                     const payload = {shipmentId,lines:mergeChanges(lines.filter(l => l.lineId !== 'header'))};
+                    const currentShipment=data.shipments.find(s=>String(s.id)===shipmentId);
+                    payload.lines.forEach(change=>{
+                        const l=currentShipment?.lines.find(x=>x.id===change.lineId);
+                        if(l && l.qcEnabled && !l.qcOriginal && l.qcInitial && change.qcStatus===undefined){
+                            change.qcOriginal=''; change.qcStatus=l.qcInitial;
+                        }
+                    });
                     if (header) headerEdits.forEach(config => {
                         if (header[config.key] !== undefined) {
                             payload[config.key] = header[config.key];
@@ -1979,9 +2057,7 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
                     if (selectedValue === l.openIssueOriginal) { delete draft.openIssue; delete draft.openIssueOriginal; }
                     else { draft.openIssue = selectedValue; draft.openIssueOriginal = l.openIssueOriginal; }
                 } else if (isStatus) {
-                    l.qcInitial = selectedValue;
-                    if (selectedValue === l.qcOriginal) { delete draft.qcStatus; delete draft.qcOriginal; }
-                    else { draft.qcStatus = selectedValue; draft.qcOriginal = l.qcOriginal; }
+                    applyQc(l,draft,selectedValue);
                     if (selectedValue === '2') stageLocation('435');
                 } else {
                     stageLocation(selectedValue);
@@ -2242,9 +2318,10 @@ const columns = active.columns.filter(c => c.name !== 'binnumber').map(c => c.na
                 const {plan,token}=await request('previewReceipt',{}, {shipmentId});
                 if(!dialog.open)return;
                 const rows=plan.lines.map(row=>{
-                    const lots=row.lots.map(a=>{
-                        const status=controlledStatuses.find(x=>x.id===a.status);
-                        return escape([a.lot,a.qty+' base units',status?.name || (a.status?'Status '+a.status:''),a.expiry].filter(Boolean).join(' · '));
+                    const lots=row.lots.map((a,i)=>{
+                        const status=controlledStatuses.find(x=>x.id===(row.originalLots?.[i]?.status||a.status));
+                        const target=row.problem?'':({'1':'Good','4':'Damaged','5':'Inspection','6':'Deviation','7':'Expire','8':'Label'})[a.status];
+                        return escape([a.lot,a.qty+' base units',status?.name || (a.status?'Status '+a.status:''),target && 'Receipt '+target,!row.problem && row.binNames?.[i],a.expiry].filter(Boolean).join(' · '));
                     }).join('<br>');
                     return '<tr><td>'+escape(row.item)+'<br>'+escape(row.po)+'</td><td>'+escape(row.location)+
                         '</td><td>'+escape(row.remaining+' '+row.unit)+'</td><td>'+(lots||'—')+'</td><td class="'+(row.problem?'receive-alert':'')+'">'+
