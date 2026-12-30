@@ -321,6 +321,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.some(c => join(c) === 'inboundshipmentitem' && c.name === LABEL_INSTRUCTIONS_FIELD)) {
             columns.push(search.createColumn({name:LABEL_INSTRUCTIONS_FIELD,join:'inboundShipmentItem',label:'Label Instructions'}));
         }
+        const productStatus = search.createColumn({name:'custitem_molisana_status',join:'item'});
         const purchaseMemo = columns.find(c => join(c) === 'item' && c.name === PURCHASE_MEMO_FIELD) ||
             search.createColumn({name:PURCHASE_MEMO_FIELD,join:'item'});
         const baseId = columns.find(c => !join(c) && c.name === 'internalid');
@@ -330,7 +331,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         if (!columns.includes(lineColumn)) columns.push(lineColumn);
         const locationColumn = columns.find(c => !join(c) && c.name === 'receivinglocation') || search.createColumn({name:'receivinglocation'});
         const unitColumn = columns.find(c => !join(c) && c.name === 'unit') || search.createColumn({name:'unit'});
-        saved.columns = columns.concat([locationColumn, unitColumn, purchaseMemo].filter(c => !columns.includes(c)));
+        saved.columns = columns.concat([locationColumn, unitColumn, purchaseMemo, productStatus].filter(c => !columns.includes(c)));
         const shipmentStatus = filters.shipmentStatus === undefined ? 'inTransit' : text(filters.shipmentStatus);
         if (shipmentStatus && !SHIPMENT_STATUSES.some(status => status.id === shipmentStatus)) {
             throw Error('Invalid INBSHIP Status.');
@@ -386,7 +387,7 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
                 line.openIssueOriginal = text(issueColumn ? result.getValue(issueColumn) : '');
                 line.qcOriginal = text(qcColumn ? result.getValue(qcColumn) : '');
                 const issue = text(issueColumn ? result.getText(issueColumn) || result.getValue(issueColumn) : '').trim();
-                line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue) : '';
+                line.qcInitial = qcColumn ? qcDefault(line.qcOriginal, issue, result.getValue(productStatus)) : '';
                 line.qcEnabled = !!qcColumn;
                 const inventoryKey = shipmentId + ':' + lineId;
                 if (!inventoryStates.has(inventoryKey)) inventoryStates.set(inventoryKey, {expected:number(get('quantityexpected')), received:number(get('quantityreceived')),
@@ -475,8 +476,13 @@ define(['N/search', 'N/record', 'N/runtime', 'N/url', 'N/file', 'N/log', 'N/form
         });
     }
 
-    function qcDefault(existing, issue) {
-        return text(existing) || (text(issue).trim().toLowerCase() === 'label' ? '2' : '');
+    function qcDefault(existing, issue, productStatus) {
+        if (text(existing)) return text(existing);
+        if (text(issue).trim().toLowerCase() === 'label') return '2';
+        const id = Number(productStatus);
+        if ([5,6].includes(id)) return '2';
+        if ([2,3,4,15].includes(id)) return '7';
+        return [1,7,8,9,10,11,12,13].includes(id) ? '6' : '';
     }
 
     // Prepare popup data once, from the main search, before returning the page data.
